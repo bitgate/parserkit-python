@@ -811,10 +811,10 @@ def output_of(job: JobSummary, name: str) -> JobOutput:
     raise ParserkitError("NOT_FOUND", f"job {job.get('id')} has no {name} (it has {names})")
 
 
-def _expires_soon(output: JobOutput) -> bool:
+def _expires_soon(expires_at: object) -> bool:
     try:
-        expires = datetime.fromisoformat(output["expires_at"].replace("Z", "+00:00"))
-    except (KeyError, ValueError, AttributeError):
+        expires = datetime.fromisoformat(cast(str, expires_at).replace("Z", "+00:00"))
+    except (ValueError, AttributeError, TypeError):
         return False
     if expires.tzinfo is None:
         expires = expires.replace(tzinfo=timezone.utc)
@@ -833,13 +833,41 @@ class Opened:
     """The size the output lists, or None when it lists none."""
 
 
-def _opened(reply: Reply, output: JobOutput) -> Opened:
-    assert reply.response is not None
-    size = output.get("bytes")
-    if size is not None and not is_count(size):
-        reply.response.close()
+def size_of(config: Config, output: JobOutput) -> Optional[int]:
+    """The size an output lists, checked before any request; None when it lists none."""
+    size: object = output.get("bytes")
+    if size is None:
+        return None
+    if not is_count(size):
         raise ParserkitError("INVALID_RESPONSE", "the output lists a size that is not a whole number of bytes")
-    return Opened(reply.response, size)
+    count = cast(int, size)
+
+    # The cap is the caller's, so a size the server lists can never raise it
+    if count > config.max_download_bytes:
+        raise ParserkitError(
+            "FILE_TOO_LARGE",
+            f"the output is {count} bytes, over max_download_bytes ({config.max_download_bytes}); "
+            "raise max_download_bytes to download it",
+            details={"bytes": count, "max_download_bytes": config.max_download_bytes},
+        )
+    return count
+
+
+def _output_from(source: Union[JobSummary, JobOutput], name: Optional[str]) -> JobOutput:
+    if "outputs" not in source:
+        if not _is_output(source):
+            raise ParserkitError("INVALID_RESPONSE", "the output lacks a name or a url")
+        return source
+    if name is None:
+        raise TypeError('pass the output name, like "output.json"')
+    return output_of(cast(JobSummary, source), name)
+
+
+def _fetch_output(config: Config, output: JobOutput, options: Options) -> Flow[Opened]:
+    expected = size_of(config, output)
+    reply = yield from request_flow(config, _file_call(output["url"], options))
+    assert reply.response is not None
+    return Opened(reply.response, expected)
 
 
 class DownloadMeter:
@@ -891,26 +919,21 @@ def open_output_flow(
     name: Optional[str],
     options: Options,
 ) -> Flow[Opened]:
+    output = _output_from(source, name)
     if "outputs" not in source:
-        if not _is_output(source):
-            raise ParserkitError("INVALID_RESPONSE", "the output lacks a name or a url")
-        reply = yield from request_flow(config, _file_call(source["url"], options))
-        return _opened(reply, source)
-    if name is None:
-        raise TypeError('pass the output name, like "output.json"')
+        return (yield from _fetch_output(config, output, options))
 
     # An expired link is refreshed through jobs.get once
     job = cast(JobSummary, source)
-    output = output_of(job, name)
+    output_name = output["name"]
     if not isinstance(job.get("id"), str):
         raise ParserkitError("INVALID_RESPONSE", "the job has no id")
-    if _expires_soon(output):
-        output = output_of((yield from get_job_flow(config, job["id"], 0, options)), name)
+    if _expires_soon(output.get("expires_at")):
+        output = output_of((yield from get_job_flow(config, job["id"], 0, options)), output_name)
     try:
-        reply = yield from request_flow(config, _file_call(output["url"], options))
+        return (yield from _fetch_output(config, output, options))
     except ParserkitError as error:
         if error.status != 403:
             raise
-        output = output_of((yield from get_job_flow(config, job["id"], 0, options)), name)
-        reply = yield from request_flow(config, _file_call(output["url"], options))
-    return _opened(reply, output)
+    output = output_of((yield from get_job_flow(config, job["id"], 0, options)), output_name)
+    return (yield from _fetch_output(config, output, options))

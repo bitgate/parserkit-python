@@ -678,6 +678,42 @@ def test_refuses_an_output_with_a_malformed_size(size: Any) -> None:
     with pytest.raises(ParserkitError) as info:
         mock.client().files.download(output(bytes=size))
     assert info.value.code == "INVALID_RESPONSE"
+    assert mock.calls == []
+
+
+def test_refuses_an_output_listed_over_max_download_bytes_before_any_request(tmp_path: Path) -> None:
+    mock = Mock()
+    client = mock.client(max_download_bytes=6)
+    attempts: List[Callable[[], object]] = [
+        lambda: client.files.download(output()),
+        lambda: client.files.download(job(outputs=[output()]), "output.json"),
+        lambda: client.files.download_to(output(), tmp_path / "out.json"),
+    ]
+    for attempt in attempts:
+        with pytest.raises(ParserkitError) as info:
+            attempt()
+        assert info.value.code == "FILE_TOO_LARGE"
+        assert info.value.details == {"bytes": 7, "max_download_bytes": 6}
+        assert "max_download_bytes" in info.value.message
+    assert mock.calls == []
+    assert os.listdir(tmp_path) == []
+
+
+def test_downloads_an_output_listed_at_max_download_bytes() -> None:
+    mock = Mock(httpx.Response(200, content=b"1234567"))
+    assert mock.client(max_download_bytes=7).files.download(output()) == b"1234567"
+
+
+def test_caps_downloads_at_128_mib_by_default() -> None:
+    mock = Mock(httpx.Response(200, content=b"12"))
+    client = mock.client()
+    with pytest.raises(ParserkitError) as info:
+        client.files.download(output(bytes=134_217_729))
+    assert info.value.code == "FILE_TOO_LARGE"
+    assert mock.calls == []
+    with pytest.raises(ParserkitError) as info:
+        client.files.download(output(bytes=134_217_728))
+    assert "announced 2 bytes for an output of 134217728" in info.value.message
 
 
 @pytest.mark.parametrize("body", [iter([b"1234", b"5678"]), iter([b"12"]), b"12345678"])

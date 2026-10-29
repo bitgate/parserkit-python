@@ -49,7 +49,7 @@ DEFAULT_BASE_URL = "https://api.parserkit.com"
 DEFAULT_TIMEOUT_S = 60.0
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_WAIT_TIMEOUT_S = 900.0
-DEFAULT_MAX_DOWNLOAD_BYTES = 200_000_000
+DEFAULT_MAX_DOWNLOAD_BYTES = 134_217_728
 
 FileSource = Union[JobSummary, JobOutput]
 StrPath = Union[str, "os.PathLike[str]"]

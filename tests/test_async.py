@@ -164,6 +164,18 @@ def test_holds_a_download_to_its_size(tmp_path: Path, chunks: Any, why: str) -> 
     assert os.listdir(tmp_path) == []
 
 
+def test_refuses_an_output_listed_over_max_download_bytes(tmp_path: Path) -> None:
+    mock = Mock()
+    client = mock.async_client(max_download_bytes=6)
+    with pytest.raises(ParserkitError) as fetched:
+        run(client.files.download(output()))
+    assert fetched.value.code == "FILE_TOO_LARGE"
+    with pytest.raises(ParserkitError) as saved:
+        run(client.files.download_to(output(), tmp_path / "out.json"))
+    assert saved.value.details == {"bytes": 7, "max_download_bytes": 6}
+    assert mock.calls == []
+
+
 def test_fetches_omitted_data_from_output_json() -> None:
     omitted = job(data=None, data_omitted=True, outputs=[output(bytes=14)])
     mock = Mock(json_response(omitted), httpx.Response(200, content=b'{"total": 121}'))
