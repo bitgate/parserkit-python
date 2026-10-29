@@ -136,6 +136,7 @@ started = client.parse(file_url=file_url, preset="invoice", wait=False)
 job = client.jobs.wait(started["id"])
 ```
 
+- `wait=False` sends `?wait=0`, so the API answers at once; `wait_s` is ignored then.
 - `jobs.get(job_id)` returns the job in any state, a failed one included.
 - `jobs.wait(job_id)` raises `JobFailedError` if it fails and `WaitTimeoutError` (with the last snapshot in `error.job`) if time runs out.
 - `jobs.list(status="succeeded")` walks every page as you iterate.

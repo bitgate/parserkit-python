@@ -229,6 +229,17 @@ def test_waits_on_a_listed_job_by_fetching_it() -> None:
     assert mock.calls[0].url == "https://api.parserkit.com/v1/jobs/job_0123456789abcdef?wait=60"
 
 
+def test_ignores_wait_s_without_wait() -> None:
+    mock = Mock(json_response(job()), json_response(job(mode="schema_from_sample")))
+    client = mock.client()
+    client.parse(file_url="https://example.com/a.pdf", preset="invoice", wait=False, wait_s=30)
+    client.schemas.from_sample(file_url="https://example.com/a.pdf", wait=False, wait_s=30)
+    assert [call.url for call in mock.calls] == [
+        "https://api.parserkit.com/v1/parse?wait=0",
+        "https://api.parserkit.com/v1/schemas/from-sample?wait=0",
+    ]
+
+
 def test_clamps_wait_s() -> None:
     mock = Mock(json_response(job()), json_response(job()))
     client = mock.client()

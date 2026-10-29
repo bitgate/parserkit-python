@@ -227,11 +227,13 @@ def _parse_request(
     idempotency_key: Optional[str],
     options: Options,
 ) -> ParseRequest:
+    # Without wait the API must answer at once, so wait_s does not apply
+    hold_s = _flow.clamp_wait(wait_s, _flow.MAX_WAIT_S)
     return ParseRequest(
         source=Source(file, file_url, upload_id, file_name, content_type),
         fields=fields,
         wait=wait,
-        wait_s=_flow.clamp_wait(wait_s, _flow.MAX_WAIT_S if wait else 0),
+        wait_s=hold_s if wait else 0,
         wait_timeout=_flow.check_wait_timeout(wait_timeout),
         idempotency_key=idempotency_key,
         options=options,
@@ -807,7 +809,8 @@ class Parserkit:
         """Parses one document: a file (path, bytes or binary file object), a file_url or an upload_id.
 
         Files over 25 MB go through an upload link first. With wait (the default) it returns the finished job and
-        raises JobFailedError when the job fails; with wait=False it returns the job as it stands.
+        raises JobFailedError when the job fails; with wait=False it returns the job as it stands, sends ?wait=0
+        and ignores wait_s.
         """
         fields = _parse_fields(
             preset,
@@ -1366,7 +1369,8 @@ class AsyncParserkit:
         """Parses one document: a file (path, bytes or binary file object), a file_url or an upload_id.
 
         Files over 25 MB go through an upload link first. With wait (the default) it returns the finished job and
-        raises JobFailedError when the job fails; with wait=False it returns the job as it stands.
+        raises JobFailedError when the job fails; with wait=False it returns the job as it stands, sends ?wait=0
+        and ignores wait_s.
         """
         fields = _parse_fields(
             preset,
