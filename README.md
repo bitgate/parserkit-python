@@ -296,6 +296,8 @@ client = Parserkit(
 
 Every method takes `timeout` and `max_retries` keyword arguments for that call. Close the client with `client.close()` or use it as a context manager; a client you pass in yourself is left open.
 
+Requests made through your own `http_client` pass its transport, proxies, TLS settings and event hooks, which all see the `Authorization` header and the signed links, so trust them like the key. Its cookie jar keeps any cookie the API or a file host sets. Its `auth`, `base_url`, `headers`, `params`, `cookies`, `timeout` and `follow_redirects` are never applied.
+
 ## License
 
 MIT
