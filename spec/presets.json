@@ -1,0 +1,2302 @@
+{
+  "source": "bitgate/parserkit@faf3108db6bfd1b6272b8fdc36dc0238fad02a14 container/src/presets",
+  "presets": {
+    "invoice": {
+      "type": "object",
+      "description": "An invoice",
+      "properties": {
+        "invoice_number": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Invoice number"
+        },
+        "issue_date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Issue date",
+          "format": "date"
+        },
+        "due_date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Due date",
+          "format": "date"
+        },
+        "purchase_order": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Purchase order number referenced by the invoice"
+        },
+        "currency": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Invoice currency",
+          "format": "currency"
+        },
+        "vendor": {
+          "type": "object",
+          "description": "The seller issuing the invoice",
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Legal or trading name"
+            },
+            "address": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Full postal address on one line"
+            },
+            "vat_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "VAT or GST registration number"
+            },
+            "tax_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Other tax id, like a US EIN"
+            },
+            "email": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Email address"
+            },
+            "phone": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Phone number"
+            }
+          },
+          "required": [
+            "name",
+            "address",
+            "vat_id",
+            "tax_id",
+            "email",
+            "phone"
+          ],
+          "additionalProperties": false
+        },
+        "customer": {
+          "type": "object",
+          "description": "The buyer being invoiced",
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Legal or trading name"
+            },
+            "address": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Full postal address on one line"
+            },
+            "vat_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "VAT or GST registration number"
+            },
+            "tax_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Other tax id, like a US EIN"
+            },
+            "email": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Email address"
+            },
+            "phone": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Phone number"
+            }
+          },
+          "required": [
+            "name",
+            "address",
+            "vat_id",
+            "tax_id",
+            "email",
+            "phone"
+          ],
+          "additionalProperties": false
+        },
+        "ship_to": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Delivery address on one line"
+        },
+        "line_items": {
+          "type": "array",
+          "description": "Every line item in printed order",
+          "items": {
+            "type": "object",
+            "properties": {
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Item or service description"
+              },
+              "sku": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "SKU, article or product code"
+              },
+              "quantity": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Quantity"
+              },
+              "unit": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Unit of measure, like hrs or pcs"
+              },
+              "unit_price": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Price per unit"
+              },
+              "discount": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Discount on this line"
+              },
+              "tax_rate": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Tax rate in percent"
+              },
+              "tax_amount": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Tax amount on this line"
+              },
+              "total": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Line total"
+              },
+              "gl_code": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "GL account code assigned by parserkit, null without gl_accounts",
+                "readOnly": true
+              },
+              "gl_name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "GL account name assigned by parserkit",
+                "readOnly": true
+              },
+              "gl_confidence": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Deterministic GL match confidence, 0..1",
+                "readOnly": true
+              }
+            },
+            "required": [
+              "description",
+              "sku",
+              "quantity",
+              "unit",
+              "unit_price",
+              "discount",
+              "tax_rate",
+              "tax_amount",
+              "total",
+              "gl_code",
+              "gl_name",
+              "gl_confidence"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "subtotal": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total before tax, shipping and invoice-level discounts"
+        },
+        "discount_total": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Invoice-level discount"
+        },
+        "shipping": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Shipping or freight charge"
+        },
+        "taxes": {
+          "type": "array",
+          "description": "Tax breakdown per rate",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Tax name as printed, like VAT 21%"
+              },
+              "rate": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Rate in percent"
+              },
+              "base": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Taxable base"
+              },
+              "amount": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Tax amount"
+              }
+            },
+            "required": [
+              "label",
+              "rate",
+              "base",
+              "amount"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "tax_total": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total tax"
+        },
+        "grand_total": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total including tax"
+        },
+        "amount_paid": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Amount already paid"
+        },
+        "amount_due": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Balance due"
+        },
+        "payment": {
+          "type": "object",
+          "description": "How to pay",
+          "properties": {
+            "terms": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Payment terms, like Net 30"
+            },
+            "iban": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "IBAN",
+              "format": "iban"
+            },
+            "bic": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "BIC / SWIFT code"
+            },
+            "account_number": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Domestic account number"
+            },
+            "routing_number": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "ABA routing number or sort code"
+            },
+            "reference": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Payment reference, like an RF or Swiss QR reference"
+            }
+          },
+          "required": [
+            "terms",
+            "iban",
+            "bic",
+            "account_number",
+            "routing_number",
+            "reference"
+          ],
+          "additionalProperties": false
+        },
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Free-text notes"
+        }
+      },
+      "required": [
+        "invoice_number",
+        "issue_date",
+        "due_date",
+        "purchase_order",
+        "currency",
+        "vendor",
+        "customer",
+        "ship_to",
+        "line_items",
+        "subtotal",
+        "discount_total",
+        "shipping",
+        "taxes",
+        "tax_total",
+        "grand_total",
+        "amount_paid",
+        "amount_due",
+        "payment",
+        "notes"
+      ],
+      "additionalProperties": false
+    },
+    "receipt": {
+      "type": "object",
+      "description": "A purchase receipt",
+      "properties": {
+        "merchant": {
+          "type": "object",
+          "description": "The store or service",
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Merchant name"
+            },
+            "address": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Merchant address on one line"
+            },
+            "phone": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Merchant phone"
+            },
+            "vat_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Merchant VAT or tax id"
+            }
+          },
+          "required": [
+            "name",
+            "address",
+            "phone",
+            "vat_id"
+          ],
+          "additionalProperties": false
+        },
+        "receipt_number": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Receipt or transaction number"
+        },
+        "date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Purchase date",
+          "format": "date"
+        },
+        "time": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Purchase time, HH:MM or HH:MM:SS (24h)"
+        },
+        "currency": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Receipt currency",
+          "format": "currency"
+        },
+        "items": {
+          "type": "array",
+          "description": "Every purchased item in printed order",
+          "items": {
+            "type": "object",
+            "properties": {
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Item description"
+              },
+              "quantity": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Quantity"
+              },
+              "unit_price": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Price per unit"
+              },
+              "total": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Line total"
+              },
+              "gl_code": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "GL account code assigned by parserkit, null without gl_accounts",
+                "readOnly": true
+              },
+              "gl_name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "GL account name assigned by parserkit",
+                "readOnly": true
+              },
+              "gl_confidence": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Deterministic GL match confidence, 0..1",
+                "readOnly": true
+              }
+            },
+            "required": [
+              "description",
+              "quantity",
+              "unit_price",
+              "total",
+              "gl_code",
+              "gl_name",
+              "gl_confidence"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "subtotal": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total before tax and tip"
+        },
+        "discount_total": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total discounts"
+        },
+        "taxes": {
+          "type": "array",
+          "description": "Tax breakdown per rate",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Tax name as printed, like VAT 21%"
+              },
+              "rate": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Rate in percent"
+              },
+              "base": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Taxable base"
+              },
+              "amount": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Tax amount"
+              }
+            },
+            "required": [
+              "label",
+              "rate",
+              "base",
+              "amount"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "tax_total": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total tax"
+        },
+        "tip": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Tip or gratuity"
+        },
+        "total": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Amount paid"
+        },
+        "payment": {
+          "type": "object",
+          "description": "How it was paid",
+          "properties": {
+            "method": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "cash, card, mobile or other"
+            },
+            "card_brand": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Card brand, like Visa"
+            },
+            "card_last4": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Last four card digits"
+            }
+          },
+          "required": [
+            "method",
+            "card_brand",
+            "card_last4"
+          ],
+          "additionalProperties": false
+        },
+        "category": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Expense category, like meals or travel"
+        }
+      },
+      "required": [
+        "merchant",
+        "receipt_number",
+        "date",
+        "time",
+        "currency",
+        "items",
+        "subtotal",
+        "discount_total",
+        "taxes",
+        "tax_total",
+        "tip",
+        "total",
+        "payment",
+        "category"
+      ],
+      "additionalProperties": false
+    },
+    "bank_statement": {
+      "type": "object",
+      "description": "A bank or card statement",
+      "properties": {
+        "bank": {
+          "type": "object",
+          "description": "The issuing bank",
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Bank name"
+            },
+            "address": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Bank address on one line"
+            },
+            "bic": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "BIC / SWIFT code"
+            }
+          },
+          "required": [
+            "name",
+            "address",
+            "bic"
+          ],
+          "additionalProperties": false
+        },
+        "account": {
+          "type": "object",
+          "description": "The statement account",
+          "properties": {
+            "holder": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Account holder name"
+            },
+            "number": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Account number as printed"
+            },
+            "iban": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "IBAN",
+              "format": "iban"
+            },
+            "routing_number": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "ABA routing number or sort code"
+            },
+            "type": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Account type, like checking, savings or credit card"
+            }
+          },
+          "required": [
+            "holder",
+            "number",
+            "iban",
+            "routing_number",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        "currency": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Account currency",
+          "format": "currency"
+        },
+        "period_start": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "First day of the statement period",
+          "format": "date"
+        },
+        "period_end": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Last day of the statement period",
+          "format": "date"
+        },
+        "opening_balance": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Opening balance"
+        },
+        "closing_balance": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Closing balance"
+        },
+        "total_credits": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total credits"
+        },
+        "total_debits": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total debits"
+        },
+        "transactions": {
+          "type": "array",
+          "description": "Every transaction in printed order, carried-forward rows dropped",
+          "items": {
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Booking date",
+                "format": "date"
+              },
+              "value_date": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Value date",
+                "format": "date"
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Description as printed, multi-line descriptions joined with spaces"
+              },
+              "reference": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Transaction reference or check number"
+              },
+              "amount": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Amount, when the statement prints one signed amount column"
+              },
+              "debit": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Debit or money-out column"
+              },
+              "credit": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Credit or money-in column"
+              },
+              "balance": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Running balance after this transaction, when printed"
+              },
+              "page": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "1-based page the row is printed on",
+                "readOnly": true
+              },
+              "bbox": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "description": "Row box [x0, y0, x1, y1] in 0..1 page coordinates, null for rows read by vision",
+                "items": {
+                  "type": "number"
+                },
+                "readOnly": true
+              },
+              "merchant": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Merchant name from opt-in enrichment",
+                "readOnly": true
+              },
+              "category": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Spending category from opt-in enrichment",
+                "readOnly": true
+              },
+              "gl_code": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "GL account code assigned by parserkit, null without gl_accounts",
+                "readOnly": true
+              },
+              "gl_name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "GL account name assigned by parserkit",
+                "readOnly": true
+              },
+              "gl_confidence": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Deterministic GL match confidence, 0..1",
+                "readOnly": true
+              }
+            },
+            "required": [
+              "date",
+              "value_date",
+              "description",
+              "reference",
+              "amount",
+              "debit",
+              "credit",
+              "balance",
+              "page",
+              "bbox",
+              "merchant",
+              "category",
+              "gl_code",
+              "gl_name",
+              "gl_confidence"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "bank",
+        "account",
+        "currency",
+        "period_start",
+        "period_end",
+        "opening_balance",
+        "closing_balance",
+        "total_credits",
+        "total_debits",
+        "transactions"
+      ],
+      "additionalProperties": false
+    },
+    "resume": {
+      "type": "object",
+      "description": "A resume or CV",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Candidate full name"
+        },
+        "headline": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Current title or headline"
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Email address",
+          "format": "email"
+        },
+        "phone": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Phone number"
+        },
+        "location": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "City and country"
+        },
+        "links": {
+          "type": "array",
+          "description": "Profile and portfolio links",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Link label, like LinkedIn"
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "URL",
+                "format": "uri"
+              }
+            },
+            "required": [
+              "label",
+              "url"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Profile summary"
+        },
+        "experience": {
+          "type": "array",
+          "description": "Work history, most recent first",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Job title"
+              },
+              "company": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Employer"
+              },
+              "location": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Work location"
+              },
+              "start_date": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Start date",
+                "format": "date"
+              },
+              "end_date": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "End date, null when current",
+                "format": "date"
+              },
+              "current": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Still in this role"
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Role description"
+              },
+              "highlights": {
+                "type": "array",
+                "description": "Bullet points",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "title",
+              "company",
+              "location",
+              "start_date",
+              "end_date",
+              "current",
+              "description",
+              "highlights"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "education": {
+          "type": "array",
+          "description": "Education, most recent first",
+          "items": {
+            "type": "object",
+            "properties": {
+              "institution": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "School or university"
+              },
+              "degree": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Degree, like BSc"
+              },
+              "field": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Field of study"
+              },
+              "start_date": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Start date",
+                "format": "date"
+              },
+              "end_date": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "End or graduation date",
+                "format": "date"
+              },
+              "grade": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Grade or GPA as printed"
+              }
+            },
+            "required": [
+              "institution",
+              "degree",
+              "field",
+              "start_date",
+              "end_date",
+              "grade"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "skills": {
+          "type": "array",
+          "description": "Skills",
+          "items": {
+            "type": "string"
+          }
+        },
+        "languages": {
+          "type": "array",
+          "description": "Spoken languages",
+          "items": {
+            "type": "object",
+            "properties": {
+              "language": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Language"
+              },
+              "proficiency": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Proficiency as printed"
+              }
+            },
+            "required": [
+              "language",
+              "proficiency"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "certifications": {
+          "type": "array",
+          "description": "Certifications",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Certification"
+              },
+              "issuer": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Issuer"
+              },
+              "date": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Date obtained",
+                "format": "date"
+              }
+            },
+            "required": [
+              "name",
+              "issuer",
+              "date"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "name",
+        "headline",
+        "email",
+        "phone",
+        "location",
+        "links",
+        "summary",
+        "experience",
+        "education",
+        "skills",
+        "languages",
+        "certifications"
+      ],
+      "additionalProperties": false
+    },
+    "purchase_order": {
+      "type": "object",
+      "description": "A purchase order",
+      "properties": {
+        "po_number": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Purchase order number"
+        },
+        "issue_date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Order date",
+          "format": "date"
+        },
+        "delivery_date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Requested delivery date",
+          "format": "date"
+        },
+        "currency": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Order currency",
+          "format": "currency"
+        },
+        "buyer": {
+          "type": "object",
+          "description": "The ordering company",
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Legal or trading name"
+            },
+            "address": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Full postal address on one line"
+            },
+            "vat_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "VAT or GST registration number"
+            },
+            "tax_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Other tax id, like a US EIN"
+            },
+            "email": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Email address"
+            },
+            "phone": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Phone number"
+            }
+          },
+          "required": [
+            "name",
+            "address",
+            "vat_id",
+            "tax_id",
+            "email",
+            "phone"
+          ],
+          "additionalProperties": false
+        },
+        "supplier": {
+          "type": "object",
+          "description": "The supplier",
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Legal or trading name"
+            },
+            "address": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Full postal address on one line"
+            },
+            "vat_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "VAT or GST registration number"
+            },
+            "tax_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Other tax id, like a US EIN"
+            },
+            "email": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Email address"
+            },
+            "phone": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Phone number"
+            }
+          },
+          "required": [
+            "name",
+            "address",
+            "vat_id",
+            "tax_id",
+            "email",
+            "phone"
+          ],
+          "additionalProperties": false
+        },
+        "ship_to": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Delivery address on one line"
+        },
+        "bill_to": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Billing address on one line"
+        },
+        "line_items": {
+          "type": "array",
+          "description": "Every ordered line in printed order",
+          "items": {
+            "type": "object",
+            "properties": {
+              "line_number": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Line number as printed"
+              },
+              "sku": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "SKU or part number"
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Item description"
+              },
+              "quantity": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Ordered quantity"
+              },
+              "unit": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Unit of measure"
+              },
+              "unit_price": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Price per unit"
+              },
+              "total": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Line total"
+              },
+              "gl_code": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "GL account code assigned by parserkit, null without gl_accounts",
+                "readOnly": true
+              },
+              "gl_name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "GL account name assigned by parserkit",
+                "readOnly": true
+              },
+              "gl_confidence": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Deterministic GL match confidence, 0..1",
+                "readOnly": true
+              }
+            },
+            "required": [
+              "line_number",
+              "sku",
+              "description",
+              "quantity",
+              "unit",
+              "unit_price",
+              "total",
+              "gl_code",
+              "gl_name",
+              "gl_confidence"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "subtotal": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total before tax and shipping"
+        },
+        "discount_total": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Order-level discount"
+        },
+        "shipping": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Shipping or freight charge"
+        },
+        "taxes": {
+          "type": "array",
+          "description": "Tax breakdown per rate",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Tax name as printed, like VAT 21%"
+              },
+              "rate": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Rate in percent"
+              },
+              "base": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Taxable base"
+              },
+              "amount": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Tax amount"
+              }
+            },
+            "required": [
+              "label",
+              "rate",
+              "base",
+              "amount"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "tax_total": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total tax"
+        },
+        "grand_total": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Order total"
+        },
+        "payment_terms": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Payment terms"
+        },
+        "incoterms": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Incoterms, like FOB Rotterdam"
+        },
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Free-text notes"
+        }
+      },
+      "required": [
+        "po_number",
+        "issue_date",
+        "delivery_date",
+        "currency",
+        "buyer",
+        "supplier",
+        "ship_to",
+        "bill_to",
+        "line_items",
+        "subtotal",
+        "discount_total",
+        "shipping",
+        "taxes",
+        "tax_total",
+        "grand_total",
+        "payment_terms",
+        "incoterms",
+        "notes"
+      ],
+      "additionalProperties": false
+    },
+    "bill_of_lading": {
+      "type": "object",
+      "description": "A bill of lading",
+      "properties": {
+        "bol_number": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Bill of lading number"
+        },
+        "booking_number": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Booking reference"
+        },
+        "issue_date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Date of issue",
+          "format": "date"
+        },
+        "shipped_on_board_date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Shipped on board date",
+          "format": "date"
+        },
+        "shipper": {
+          "type": "object",
+          "description": "The shipper",
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Legal or trading name"
+            },
+            "address": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Full postal address on one line"
+            },
+            "vat_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "VAT or GST registration number"
+            },
+            "tax_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Other tax id, like a US EIN"
+            },
+            "email": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Email address"
+            },
+            "phone": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Phone number"
+            }
+          },
+          "required": [
+            "name",
+            "address",
+            "vat_id",
+            "tax_id",
+            "email",
+            "phone"
+          ],
+          "additionalProperties": false
+        },
+        "consignee": {
+          "type": "object",
+          "description": "The consignee",
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Legal or trading name"
+            },
+            "address": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Full postal address on one line"
+            },
+            "vat_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "VAT or GST registration number"
+            },
+            "tax_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Other tax id, like a US EIN"
+            },
+            "email": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Email address"
+            },
+            "phone": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Phone number"
+            }
+          },
+          "required": [
+            "name",
+            "address",
+            "vat_id",
+            "tax_id",
+            "email",
+            "phone"
+          ],
+          "additionalProperties": false
+        },
+        "notify_party": {
+          "type": "object",
+          "description": "The notify party",
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Legal or trading name"
+            },
+            "address": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Full postal address on one line"
+            },
+            "vat_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "VAT or GST registration number"
+            },
+            "tax_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Other tax id, like a US EIN"
+            },
+            "email": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Email address"
+            },
+            "phone": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Phone number"
+            }
+          },
+          "required": [
+            "name",
+            "address",
+            "vat_id",
+            "tax_id",
+            "email",
+            "phone"
+          ],
+          "additionalProperties": false
+        },
+        "carrier": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Carrier or NVOCC name"
+        },
+        "vessel": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Vessel name"
+        },
+        "voyage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Voyage number"
+        },
+        "place_of_receipt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Place of receipt"
+        },
+        "port_of_loading": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Port of loading"
+        },
+        "port_of_discharge": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Port of discharge"
+        },
+        "place_of_delivery": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Place of delivery"
+        },
+        "containers": {
+          "type": "array",
+          "description": "Every container",
+          "items": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Container number, like MSCU1234565"
+              },
+              "seal": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Seal number"
+              },
+              "type": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Container type, like 40HC"
+              },
+              "packages": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Packages in this container"
+              },
+              "gross_weight": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Gross weight in weight_unit"
+              },
+              "volume": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Volume in volume_unit"
+              }
+            },
+            "required": [
+              "number",
+              "seal",
+              "type",
+              "packages",
+              "gross_weight",
+              "volume"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "goods": {
+          "type": "array",
+          "description": "Every goods line",
+          "items": {
+            "type": "object",
+            "properties": {
+              "marks": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Marks and numbers"
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Description of goods"
+              },
+              "hs_code": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "HS tariff code"
+              },
+              "packages": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Number of packages"
+              },
+              "package_type": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Package type, like pallets or cartons"
+              },
+              "gross_weight": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Gross weight in weight_unit"
+              },
+              "volume": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Volume in volume_unit"
+              }
+            },
+            "required": [
+              "marks",
+              "description",
+              "hs_code",
+              "packages",
+              "package_type",
+              "gross_weight",
+              "volume"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "total_packages": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Total packages"
+        },
+        "total_gross_weight": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total gross weight"
+        },
+        "total_volume": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total volume"
+        },
+        "weight_unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "kg or lb"
+        },
+        "volume_unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "cbm or cft"
+        },
+        "freight_terms": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "prepaid or collect"
+        },
+        "declared_value": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Declared value of goods"
+        },
+        "currency": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Currency of the declared value",
+          "format": "currency"
+        }
+      },
+      "required": [
+        "bol_number",
+        "booking_number",
+        "issue_date",
+        "shipped_on_board_date",
+        "shipper",
+        "consignee",
+        "notify_party",
+        "carrier",
+        "vessel",
+        "voyage",
+        "place_of_receipt",
+        "port_of_loading",
+        "port_of_discharge",
+        "place_of_delivery",
+        "containers",
+        "goods",
+        "total_packages",
+        "total_gross_weight",
+        "total_volume",
+        "weight_unit",
+        "volume_unit",
+        "freight_terms",
+        "declared_value",
+        "currency"
+      ],
+      "additionalProperties": false
+    },
+    "generic_table": {
+      "type": "object",
+      "description": "Tables from any document",
+      "properties": {
+        "tables": {
+          "type": "array",
+          "description": "Every table in reading order",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Table caption or the heading above it"
+              },
+              "page_start": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "First page of the table",
+                "readOnly": true
+              },
+              "page_end": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Last page of the table",
+                "readOnly": true
+              },
+              "columns": {
+                "type": "array",
+                "description": "Columns in order",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Header text"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "string",
+                        "number",
+                        "date",
+                        "currency"
+                      ],
+                      "description": "Column value type"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "type"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "rows": {
+                "type": "array",
+                "description": "Data rows, repeated headers and footers dropped",
+                "items": {
+                  "type": "array",
+                  "description": "Cells in column order",
+                  "items": {
+                    "type": [
+                      "string",
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "row_pages": {
+                "type": "array",
+                "description": "Page of each row",
+                "items": {
+                  "type": "integer"
+                },
+                "readOnly": true
+              }
+            },
+            "required": [
+              "title",
+              "page_start",
+              "page_end",
+              "columns",
+              "rows",
+              "row_pages"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "tables"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

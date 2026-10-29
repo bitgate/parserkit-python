@@ -1,0 +1,776 @@
+"""The request logic, written once as generators and run by the sync and async drivers in _client.
+
+A flow yields Send (do this HTTP request, send back a Received or throw the httpx.RequestError)
+and Sleep effects, and returns its result.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import mimetypes
+import os
+import random
+import re
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import (
+    Any,
+    AsyncIterator,
+    Dict,
+    FrozenSet,
+    Generator,
+    Iterator,
+    List,
+    Literal,
+    Optional,
+    Tuple,
+    TypeVar,
+    Union,
+    cast,
+)
+from urllib.parse import quote, urlencode
+
+import httpx
+
+from ._errors import (
+    JobFailedError,
+    NetworkError,
+    ParserkitError,
+    RequestTimeoutError,
+    WaitTimeoutError,
+    error_from_response,
+    parse_retry_after,
+)
+from ._types import FileInput, Job, JobOutput, JobSummary, Upload, UploadedFile
+
+T = TypeVar("T")
+
+MULTIPART_MAX_BYTES = 25_000_000
+"""Files up to this many bytes go straight into POST /v1/parse; bigger ones go through POST /v1/uploads."""
+
+MAX_RESPONSE_BYTES = 10_000_000
+"""The most the SDK reads of a JSON answer."""
+
+MAX_WAIT_S = 60
+MAX_RETRY_AFTER_S = 60
+MAX_CAUSE_CHARS = 500
+POLL_GAP_S = 2.0
+EXPIRY_MARGIN_S = 30.0
+CHUNK_BYTES = 1 << 20
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+RetryPolicy = Literal["transient", "refusal"]
+"""transient: retry 408, 429, 5xx (not 501) and network failures. refusal: retry only 429, for calls the API cannot deduplicate."""
+
+_URL_QUERY = re.compile(r"(https?://[^\s?#\"'<>]+)[?#][^\s\"'<>]*", re.IGNORECASE)
+
+
+class _Omit:
+    def __repr__(self) -> str:
+        return "OMIT"
+
+
+OMIT: Any = _Omit()
+"""Marks a keyword argument that was not passed, so None can still mean null."""
+
+
+def now() -> float:
+    return time.monotonic()
+
+
+@dataclass(frozen=True)
+class Config:
+    base_url: str
+    timeout: float
+    max_retries: int
+    user_agent: str
+    file_hosts: FrozenSet[str]
+    local: bool
+    api_key: str = field(repr=False)
+
+    def redact(self, text: str) -> str:
+        return _URL_QUERY.sub(r"\1?[redacted]", text.replace(self.api_key, "[redacted]"))
+
+
+@dataclass(frozen=True)
+class Options:
+    timeout: Optional[float] = None
+    max_retries: Optional[int] = None
+
+
+def check_timeout(value: object, name: str = "timeout") -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a positive number of seconds")
+    return float(value)
+
+
+def check_retries(value: object, name: str = "max_retries") -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a whole number, 0 or more")
+    return value
+
+
+def options_of(timeout: Optional[float], max_retries: Optional[int]) -> Options:
+    return Options(
+        None if timeout is None else check_timeout(timeout),
+        None if max_retries is None else check_retries(max_retries),
+    )
+
+
+def clamp_wait(value: Optional[float], fallback: int) -> int:
+    if value is None:
+        return fallback
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or math.isnan(value):
+        raise ValueError("wait_s must be a number of seconds")
+    if math.isinf(value):
+        return MAX_WAIT_S if value > 0 else 0
+    return min(MAX_WAIT_S, max(0, math.floor(value)))
+
+
+def check_wait_timeout(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or math.isnan(value) or value < 0:
+        raise ValueError("wait_timeout must be a number of seconds, 0 or more")
+    return float(value)
+
+
+@dataclass(frozen=True)
+class Payload:
+    name: str
+    named: bool
+    size: int
+    content_type: Optional[str]
+    data: Optional[bytes] = None
+    path: Optional[Path] = None
+
+    def read(self) -> bytes:
+        if self.data is not None:
+            return self.data
+        assert self.path is not None
+        return self.path.read_bytes()
+
+    def content(self, asynchronous: bool) -> Union[bytes, Iterator[bytes], AsyncIterator[bytes]]:
+        if self.data is not None:
+            return self.data
+        return self._achunks() if asynchronous else self._chunks()
+
+    def _chunks(self) -> Iterator[bytes]:
+        assert self.path is not None
+        with self.path.open("rb") as handle:
+            while True:
+                chunk = handle.read(CHUNK_BYTES)
+                if not chunk:
+                    return
+                yield chunk
+
+    async def _achunks(self) -> AsyncIterator[bytes]:
+        for chunk in self._chunks():
+            yield chunk
+
+
+def _guess_type(name: str) -> Optional[str]:
+    return mimetypes.guess_type(name)[0]
+
+
+def load_payload(file: FileInput, file_name: Optional[str], content_type: Optional[str]) -> Payload:
+    if isinstance(file, (str, os.PathLike)):
+        path = Path(file)
+        name = file_name or path.name
+        return Payload(name, True, path.stat().st_size, content_type or _guess_type(name), path=path)
+
+    if isinstance(file, (bytes, bytearray, memoryview)):
+        data = bytes(file)
+        found: Optional[str] = None
+    elif hasattr(file, "read"):
+        data = file.read()
+        if not isinstance(data, bytes):
+            raise TypeError("open the file in binary mode")
+        raw = getattr(file, "name", None)
+        found = os.path.basename(raw) if isinstance(raw, str) and raw else None
+    else:
+        raise TypeError("file must be a path, bytes or a binary file object")
+
+    chosen = file_name or found
+    if chosen is None:
+        return Payload("document", False, len(data), content_type, data=data)
+    return Payload(chosen, True, len(data), content_type or _guess_type(chosen), data=data)
+
+
+_UNSET: Any = object()
+
+
+@dataclass
+class Call:
+    method: str
+    url: str
+    auth: bool
+    retry: RetryPolicy
+    body: Any = _UNSET
+    form: Optional[Tuple[Dict[str, str], Payload]] = None
+    payload: Optional[Payload] = None
+    idempotency_key: Optional[str] = None
+    extra_timeout: float = 0.0
+    stream: bool = False
+    done_on_retry: Tuple[int, ...] = ()
+    """Statuses that mean success when an earlier attempt failed in any way."""
+    done_after_lost_reply: Tuple[int, ...] = ()
+    """Statuses that mean success when the previous attempt got no answer at all."""
+    options: Options = field(default_factory=Options)
+
+
+@dataclass(frozen=True)
+class Send:
+    call: Call
+
+
+@dataclass(frozen=True)
+class Sleep:
+    seconds: float
+
+
+Effect = Union[Send, Sleep]
+Flow = Generator[Effect, object, T]
+
+
+@dataclass(frozen=True)
+class Received:
+    status: int
+    headers: httpx.Headers
+    content: bytes = b""
+    complete: bool = True
+    response: Optional[httpx.Response] = None
+    """Set, unread, for a successful streamed call; whoever takes it closes it."""
+
+
+class BodyReader:
+    """Collects a response body and stops at MAX_RESPONSE_BYTES, so a hostile or broken answer cannot exhaust memory."""
+
+    def __init__(self, response: httpx.Response) -> None:
+        self.status = response.status_code
+        self.headers = response.headers
+        self.chunks: List[bytes] = []
+        self.size = 0
+        declared = response.headers.get("content-length", "").strip()
+        self.complete = not (declared.isdigit() and int(declared) > MAX_RESPONSE_BYTES)
+
+    def feed(self, chunk: bytes) -> bool:
+        if self.size + len(chunk) > MAX_RESPONSE_BYTES:
+            self.complete = False
+            return False
+        self.chunks.append(chunk)
+        self.size += len(chunk)
+        return True
+
+    def received(self) -> Received:
+        return Received(self.status, self.headers, b"".join(self.chunks), self.complete)
+
+
+@dataclass(frozen=True)
+class Reply:
+    status: int
+    headers: httpx.Headers
+    body: Any
+    response: Optional[httpx.Response] = None
+
+
+def build_request(config: Config, call: Call, asynchronous: bool) -> httpx.Request:
+    headers = {"Accept": "application/json", "User-Agent": config.user_agent}
+    if call.auth:
+        headers["Authorization"] = f"Bearer {config.api_key}"
+    if call.idempotency_key is not None:
+        headers["Idempotency-Key"] = call.idempotency_key
+
+    base = config.timeout if call.options.timeout is None else call.options.timeout
+    extensions = {"timeout": httpx.Timeout(base, read=base + call.extra_timeout).as_dict()}
+
+    if call.payload is not None:
+        headers["Content-Length"] = str(call.payload.size)
+        if call.payload.content_type:
+            headers["Content-Type"] = call.payload.content_type
+        content = call.payload.content(asynchronous)
+        return httpx.Request(call.method, call.url, headers=headers, content=content, extensions=extensions)
+    if call.form is not None:
+        fields, file = call.form
+        files = {"file": (file.name, file.read(), file.content_type or "application/octet-stream")}
+        return httpx.Request(call.method, call.url, headers=headers, data=fields, files=files, extensions=extensions)
+    if call.body is not _UNSET:
+        return httpx.Request(call.method, call.url, headers=headers, json=call.body, extensions=extensions)
+    return httpx.Request(call.method, call.url, headers=headers, extensions=extensions)
+
+
+_NOT_JSON: Any = object()
+
+
+def _parse_json(text: str) -> Any:
+    if not text.strip():
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return _NOT_JSON
+
+
+def _backoff(attempt: int) -> float:
+    return min(8.0, 0.5 * 2.0 ** (attempt - 1)) + random.random() * 0.25
+
+
+# A Retry-After past a minute is a daily cap or similar, so we hand it to the caller instead of sleeping
+def _retry_delay(retry_after: Optional[int], attempt: int) -> Optional[float]:
+    if retry_after is None:
+        return _backoff(attempt)
+    if retry_after > MAX_RETRY_AFTER_S:
+        return None
+    return retry_after + random.random() * 0.25
+
+
+def _retryable(status: int, policy: RetryPolicy) -> bool:
+    if status == 429:
+        return True
+    if policy == "refusal":
+        return False
+    return status == 408 or (status >= 500 and status != 501)
+
+
+# A failed job answers 4xx or 5xx with the job attached; that is a result, never something to retry
+def is_job_answer(body: object) -> bool:
+    if not isinstance(body, dict):
+        return False
+    job = body.get("job")
+    return isinstance(job, dict) and isinstance(job.get("id"), str) and isinstance(job.get("status"), str)
+
+
+def netloc_of(url: httpx.URL) -> str:
+    return url.netloc.decode("ascii", errors="replace").lower()
+
+
+def _host_of(link: str) -> str:
+    try:
+        return netloc_of(httpx.URL(link)) or "the API"
+    except httpx.InvalidURL:
+        return "the API"
+
+
+def check_link(config: Config, link: str) -> None:
+    """Signed upload and download links must be https on a known file host, so a forged answer cannot send a file elsewhere."""
+
+    def refuse(why: str) -> ParserkitError:
+        return ParserkitError("INVALID_RESPONSE", f"the signed link {why}")
+
+    try:
+        url = httpx.URL(link)
+    except httpx.InvalidURL:
+        raise refuse("is not a valid URL") from None
+    plain_loopback = url.scheme == "http" and config.local and url.host in LOOPBACK_HOSTS
+    if url.scheme != "https" and not plain_loopback:
+        raise refuse("is not https")
+    if url.userinfo:
+        raise refuse("carries credentials")
+    if netloc_of(url) not in config.file_hosts:
+        raise refuse(f"points at {netloc_of(url)}, which is not a Parserkit file host")
+
+
+def _cause_text(error: BaseException) -> str:
+    parts: List[str] = []
+    current: Optional[BaseException] = error
+    for _ in range(4):
+        if current is None:
+            break
+        message = str(current)
+        parts.append(f"{type(current).__name__}: {message}" if message else type(current).__name__)
+        current = current.__cause__ or current.__context__
+    return " <- ".join(parts)
+
+
+# The cause keeps a redacted description only, never the original exception with its request and headers
+def network_error(config: Config, error: httpx.RequestError, link: str) -> NetworkError:
+    host = _host_of(link)
+    failure: NetworkError
+    if isinstance(error, httpx.TimeoutException):
+        failure = RequestTimeoutError(f"no answer from {host} in time")
+    else:
+        failure = NetworkError(f"could not reach {host}")
+    failure.__cause__ = Exception(config.redact(_cause_text(error))[:MAX_CAUSE_CHARS])
+    failure.__suppress_context__ = True
+    return failure
+
+
+def request_flow(config: Config, call: Call) -> Flow[Reply]:
+    if not call.auth:
+        check_link(config, call.url)
+    max_retries = config.max_retries if call.options.max_retries is None else call.options.max_retries
+    lost_reply = False
+    attempt = 0
+    while True:
+        attempt += 1
+        can_retry = attempt <= max_retries
+        after_lost_reply = lost_reply
+        failure: Optional[httpx.RequestError] = None
+        result: object = None
+        try:
+            result = yield Send(call)
+        except httpx.RequestError as caught:
+            failure = caught
+
+        # We raise outside the except block, so the original error stays off __context__ too
+        if failure is not None:
+            if not can_retry or call.retry != "transient":
+                raise network_error(config, failure, call.url)
+            lost_reply = True
+            yield Sleep(_backoff(attempt))
+            continue
+        if not isinstance(result, Received):
+            raise TypeError("a Send effect must be answered with a Received")
+        lost_reply = False
+        status = result.status
+
+        # Redirects are never followed: the key must not travel, and a signed link must not leave the file host
+        if 300 <= status < 400:
+            raise ParserkitError(
+                "INVALID_RESPONSE",
+                f"{_host_of(call.url)} answered with a redirect, which the SDK does not follow",
+                status=status,
+            )
+        if result.response is not None:
+            return Reply(status, result.headers, None, result.response)
+
+        # The API never echoes the key, but nothing it answers should carry it into an error or a log
+        text = result.content.decode("utf-8", errors="replace")
+        if call.auth:
+            text = text.replace(config.api_key, "[redacted]")
+        body = _parse_json(text) if result.complete else _NOT_JSON
+        done = attempt > 1 and (
+            status in call.done_on_retry or (after_lost_reply and status in call.done_after_lost_reply)
+        )
+        if 200 <= status < 300 or done:
+            if not result.complete:
+                raise ParserkitError(
+                    "INVALID_RESPONSE", f"the API answered with more than {MAX_RESPONSE_BYTES} bytes", status=status
+                )
+            if body is _NOT_JSON:
+                raise ParserkitError("INVALID_RESPONSE", "the API answered with a body that is not JSON", status=status)
+            return Reply(status, result.headers, body)
+        if is_job_answer(body):
+            return Reply(status, result.headers, body)
+
+        error = error_from_response(status, result.headers, None if body is _NOT_JSON else body, text)
+        if not can_retry or not _retryable(status, call.retry):
+            raise error
+        delay = _retry_delay(error.retry_after, attempt)
+        if delay is None:
+            raise error
+        yield Sleep(delay)
+
+
+def url(config: Config, path: str, query: Optional[Dict[str, Any]] = None) -> str:
+    pairs = {key: str(value) for key, value in (query or {}).items() if value is not None}
+    return f"{config.base_url}{path}{'?' + urlencode(pairs) if pairs else ''}"
+
+
+def segment(value: str) -> str:
+    return quote(value, safe="")
+
+
+def present(**fields: Any) -> Dict[str, Any]:
+    return {key: value for key, value in fields.items() if value is not OMIT}
+
+
+def given(**fields: Any) -> Dict[str, Any]:
+    return {key: value for key, value in fields.items() if value is not None and value is not OMIT}
+
+
+def call_flow(config: Config, method: str, path: str, retry: RetryPolicy, options: Options, **extra: Any) -> Flow[Any]:
+    reply = yield from request_flow(
+        config, Call(method, url(config, path), auth=True, retry=retry, options=options, **extra)
+    )
+    return reply.body
+
+
+def delete_flow(config: Config, path: str, resource_id: str, options: Options) -> Flow[Dict[str, Any]]:
+    yield from request_flow(
+        config, Call("DELETE", url(config, path), auth=True, retry="transient", done_on_retry=(404,), options=options)
+    )
+    return {"id": resource_id, "deleted": True}
+
+
+def page_flow(
+    config: Config, path: str, query: Dict[str, Any], options: Options
+) -> Flow[Tuple[List[Any], Optional[str]]]:
+    reply = yield from request_flow(
+        config, Call("GET", url(config, path, query), auth=True, retry="transient", options=options)
+    )
+    body = reply.body
+    if not isinstance(body, dict) or not isinstance(body.get("items"), list):
+        raise ParserkitError("INVALID_RESPONSE", "the API answered without a list of items")
+    cursor = body.get("next_cursor")
+    return body["items"], cursor if isinstance(cursor, str) else None
+
+
+def job_of(body: object) -> Job:
+    job = body.get("job") if isinstance(body, dict) and isinstance(body.get("job"), dict) else body
+    if not isinstance(job, dict) or not isinstance(job.get("id"), str) or not isinstance(job.get("status"), str):
+        raise ParserkitError("INVALID_RESPONSE", "the API answered without a job")
+    return cast(Job, job)
+
+
+def _terminal(job: JobSummary) -> bool:
+    return job["status"] in ("succeeded", "failed")
+
+
+def get_job_flow(config: Config, job_id: str, wait_s: int, options: Options) -> Flow[Job]:
+    call = Call(
+        "GET",
+        url(config, f"/v1/jobs/{segment(job_id)}", {"wait": wait_s if wait_s > 0 else None}),
+        auth=True,
+        retry="transient",
+        extra_timeout=float(wait_s),
+        options=options,
+    )
+    reply = yield from request_flow(config, call)
+    return job_of(reply.body)
+
+
+def wait_flow(
+    config: Config,
+    job_id: str,
+    start: Optional[Job],
+    deadline: float,
+    wait_s: int,
+    options: Options,
+    first_gap: float = 0.0,
+) -> Flow[Job]:
+    started = now()
+    job = start
+    gap = first_gap
+    while job is None or not _terminal(job):
+        if gap > 0:
+            yield Sleep(min(gap, max(0.0, deadline - now())))
+        remaining = deadline - now()
+        if job is not None and remaining <= 0:
+            raise WaitTimeoutError(job, now() - started)
+
+        # Each poll holds open on the API side; a quick answer still leaves a short gap before the next one
+        polled = now()
+        job = yield from get_job_flow(config, job_id, max(0, min(wait_s, int(remaining))), options)
+        gap = POLL_GAP_S - (now() - polled)
+
+    if job["status"] == "failed":
+        raise JobFailedError(job)
+    return job
+
+
+def settle_flow(config: Config, reply: Reply, wait: bool, deadline: float, wait_s: int, options: Options) -> Flow[Job]:
+    job = job_of(reply.body)
+    if job["status"] == "failed":
+        raise JobFailedError(job, reply.status if reply.status >= 400 else None)
+    if not wait or job["status"] == "succeeded":
+        return job
+    retry_after = min(parse_retry_after(reply.headers.get("retry-after")) or 0, MAX_WAIT_S)
+    return (yield from wait_flow(config, job["id"], job, deadline, wait_s, options, float(retry_after)))
+
+
+def create_upload_flow(
+    config: Config,
+    file_name: str,
+    size: int,
+    content_type: Optional[str],
+    idempotency_key: Optional[str],
+    options: Options,
+) -> Flow[Upload]:
+    body: Dict[str, Any] = {"file_name": file_name, "bytes": size}
+    if content_type:
+        body["content_type"] = content_type
+    reply = yield from request_flow(
+        config,
+        Call(
+            "POST",
+            url(config, "/v1/uploads"),
+            auth=True,
+            retry="transient",
+            body=body,
+            idempotency_key=idempotency_key or str(uuid.uuid4()),
+            options=options,
+        ),
+    )
+    return cast(Upload, reply.body)
+
+
+def send_upload_flow(config: Config, upload: Upload, payload: Payload, options: Options) -> Flow[UploadedFile]:
+    method = upload.get("method")
+    if method != "PUT":
+        raise ParserkitError("INVALID_RESPONSE", f"the upload link expects {method}, not PUT")
+    if payload.size > upload["max_bytes"]:
+        raise ParserkitError(
+            "FILE_TOO_LARGE", f"the file is {payload.size} bytes; this upload link takes at most {upload['max_bytes']}"
+        )
+
+    # The link works once, so a 409 right after an attempt that got no answer means that attempt landed
+    call = Call(
+        "PUT",
+        upload["url"],
+        auth=False,
+        retry="transient",
+        payload=payload,
+        done_after_lost_reply=(409,),
+        options=options,
+    )
+    reply = yield from request_flow(config, call)
+    if reply.status == 409:
+        return {"upload_id": upload["upload_id"], "bytes": payload.size, "sha256": None}
+    return cast(UploadedFile, reply.body)
+
+
+def upload_flow(
+    config: Config, payload: Payload, idempotency_key: Optional[str], options: Options
+) -> Flow[UploadedFile]:
+    upload = yield from create_upload_flow(
+        config, payload.name, payload.size, payload.content_type, idempotency_key, options
+    )
+    return (yield from send_upload_flow(config, upload, payload, options))
+
+
+@dataclass(frozen=True)
+class Source:
+    file: Optional[FileInput] = None
+    file_url: Optional[str] = None
+    upload_id: Optional[str] = None
+    file_name: Optional[str] = None
+    content_type: Optional[str] = None
+
+
+Prepared = Union[Dict[str, Any], Payload]
+
+
+def prepare_flow(config: Config, source: Source, options: Options, with_name: bool) -> Flow[Prepared]:
+    count = sum(value is not None for value in (source.file, source.file_url, source.upload_id))
+    if count != 1:
+        raise TypeError("pass exactly one of file, file_url or upload_id")
+
+    if source.file is not None:
+        payload = load_payload(source.file, source.file_name, source.content_type)
+        if payload.size <= MULTIPART_MAX_BYTES:
+            return payload
+        uploaded = yield from upload_flow(config, payload, None, options)
+        return {"upload_id": uploaded["upload_id"]}
+    if source.file_url is not None:
+        fields: Dict[str, Any] = {"file_url": source.file_url}
+        if with_name and source.file_name is not None:
+            fields["file_name"] = source.file_name
+        return fields
+    return {"upload_id": source.upload_id}
+
+
+# Multipart fields carry JSON for objects, arrays and booleans; the file part goes last because the API streams it
+def attach(call: Call, prepared: Prepared, fields: Dict[str, Any], with_name: bool) -> None:
+    if isinstance(prepared, Payload):
+        form = {key: value if isinstance(value, str) else json.dumps(value) for key, value in fields.items()}
+        if with_name and prepared.named:
+            form["file_name"] = prepared.name
+        call.form = (form, prepared)
+    else:
+        call.body = {**prepared, **fields}
+
+
+@dataclass(frozen=True)
+class ParseRequest:
+    source: Source
+    fields: Dict[str, Any]
+    wait: bool
+    wait_s: int
+    wait_timeout: float
+    idempotency_key: Optional[str]
+    options: Options
+
+
+def parse_flow(config: Config, request: ParseRequest) -> Flow[Job]:
+    deadline = now() + request.wait_timeout
+    key = request.idempotency_key or str(uuid.uuid4())
+    prepared = yield from prepare_flow(config, request.source, request.options, True)
+
+    call = Call(
+        "POST",
+        url(config, "/v1/parse", {"wait": request.wait_s}),
+        auth=True,
+        retry="transient",
+        idempotency_key=key,
+        extra_timeout=float(request.wait_s),
+        options=request.options,
+    )
+    attach(call, prepared, request.fields, True)
+    reply = yield from request_flow(config, call)
+    return (yield from settle_flow(config, reply, request.wait, deadline, request.wait_s, request.options))
+
+
+def from_sample_flow(config: Config, request: ParseRequest, hint: Optional[str]) -> Flow[Job]:
+    deadline = now() + request.wait_timeout
+    key = request.idempotency_key or str(uuid.uuid4())
+    prepared = yield from prepare_flow(config, request.source, request.options, False)
+
+    # A multipart sample takes its hint from the query string, JSON takes it in the body
+    multipart = isinstance(prepared, Payload)
+    query: Dict[str, Any] = {"wait": request.wait_s, "hint": hint if multipart else None}
+    call = Call(
+        "POST",
+        url(config, "/v1/schemas/from-sample", query),
+        auth=True,
+        retry="transient",
+        idempotency_key=key,
+        extra_timeout=float(request.wait_s),
+        options=request.options,
+    )
+    attach(call, prepared, {} if multipart or hint is None else {"hint": hint}, False)
+    reply = yield from request_flow(config, call)
+    return (yield from settle_flow(config, reply, request.wait, deadline, request.wait_s, request.options))
+
+
+def output_of(job: JobSummary, name: str) -> JobOutput:
+    for output in job["outputs"]:
+        if output["name"] == name:
+            return output
+    names = ", ".join(output["name"] for output in job["outputs"]) or "no outputs"
+    raise ParserkitError("NOT_FOUND", f"job {job['id']} has no {name} (it has {names})")
+
+
+def _expires_soon(output: JobOutput) -> bool:
+    try:
+        expires = datetime.fromisoformat(output["expires_at"].replace("Z", "+00:00"))
+    except (KeyError, ValueError, AttributeError):
+        return False
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return (expires - datetime.now(timezone.utc)).total_seconds() < EXPIRY_MARGIN_S
+
+
+def _file_call(link: str, options: Options) -> Call:
+    return Call("GET", link, auth=False, retry="transient", stream=True, options=options)
+
+
+def open_output_flow(
+    config: Config,
+    source: Union[JobSummary, JobOutput],
+    name: Optional[str],
+    options: Options,
+) -> Flow[httpx.Response]:
+    if "outputs" not in source:
+        reply = yield from request_flow(config, _file_call(source["url"], options))
+        assert reply.response is not None
+        return reply.response
+    if name is None:
+        raise TypeError('pass the output name, like "output.json"')
+
+    # An expired link is refreshed through jobs.get once
+    job = cast(JobSummary, source)
+    output = output_of(job, name)
+    if _expires_soon(output):
+        output = output_of((yield from get_job_flow(config, job["id"], 0, options)), name)
+    try:
+        reply = yield from request_flow(config, _file_call(output["url"], options))
+    except ParserkitError as error:
+        if error.status != 403:
+            raise
+        fresh = yield from get_job_flow(config, job["id"], 0, options)
+        reply = yield from request_flow(config, _file_call(output_of(fresh, name)["url"], options))
+    assert reply.response is not None
+    return reply.response

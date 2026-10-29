@@ -1,0 +1,388 @@
+from __future__ import annotations
+
+import os
+from typing import IO, Any, Dict, List, Literal, Optional, TypedDict, Union
+
+from ._presets import Preset
+
+JobStatus = Literal["queued", "running", "succeeded", "failed"]
+JobSource = Literal["api", "inbox", "sample", "workbench", "mcp"]
+JobMode = Literal["parse", "schema_from_sample"]
+FileKind = Literal["pdf", "image", "tiff", "heic", "docx", "xlsx", "csv", "html", "text", "eml", "msg", "zip"]
+DocumentOrigin = Literal["file", "attachment", "body", "zip_entry"]
+VerificationStatus = Literal["verified", "partial", "unverified", "discrepancy"]
+OutputName = Literal["output.json", "output.xlsx", "output.csv", "quickbooks.csv", "xero.csv"]
+WebhookStatus = Literal["pending", "delivered", "failed"]
+FieldOrigin = Literal["text", "table", "vision", "repair", "barcode", "rule", "derived"]
+FieldCheck = Literal["math", "checksum", "text", "ocr", "agreement"]
+CheckKind = Literal[
+    "sum",
+    "line_total",
+    "balance",
+    "running_balance",
+    "iban",
+    "aba_routing",
+    "luhn",
+    "iso6346",
+    "rf_reference",
+    "swiss_qr_reference",
+    "eu_vat",
+    "us_ein",
+    "barcode",
+    "schema",
+]
+CheckStatus = Literal["pass", "fail", "skipped"]
+BarcodePayload = Literal["epc_qr", "swiss_qr", "zatca_tlv", "pdf417", "ean_upc", "other"]
+
+FileInput = Union[str, "os.PathLike[str]", bytes, bytearray, memoryview, IO[bytes]]
+"""A path, the file's bytes, or a binary file object."""
+
+
+class JobOutput(TypedDict):
+    name: OutputName
+    #: Signed download link. Treat it as a secret; it expires at expires_at.
+    url: str
+    bytes: int
+    expires_at: str
+
+
+class JobFile(TypedDict):
+    name: Optional[str]
+    bytes: Optional[int]
+    kind: Optional[FileKind]
+
+
+class JobDuplicate(TypedDict):
+    job_id: str
+    match_type: Literal["exact", "semantic"]
+
+
+class JobError(TypedDict):
+    code: str
+    message: str
+
+
+class JobSummary(TypedDict):
+    id: str
+    status: JobStatus
+    source: JobSource
+    mode: JobMode
+    preset: Optional[Preset]
+    schema_id: Optional[str]
+    inbox_id: Optional[str]
+    file: JobFile
+    pages: Optional[int]
+    digital_pages: Optional[int]
+    ocr_pages: Optional[int]
+    repaired_fields: Optional[int]
+    cost_usd: float
+    #: The worst status across the job's documents.
+    verification_status: Optional[VerificationStatus]
+    duplicate: Optional[JobDuplicate]
+    outputs: List[JobOutput]
+    webhook_status: Optional[WebhookStatus]
+    error: Optional[JobError]
+    metadata: Optional[Dict[str, str]]
+    created_at: str
+    started_at: Optional[str]
+    finished_at: Optional[str]
+
+
+class FieldProvenance(TypedDict):
+    page: Optional[int]
+    #: [x0, y0, x1, y1], each 0..1 of the page width or height.
+    bbox: Optional[List[float]]
+    band: Optional[List[float]]
+    row: Optional[int]
+    line: Optional[int]
+    origin: FieldOrigin
+    confidence: float
+    #: The checks this value passed.
+    checks: List[FieldCheck]
+
+
+class VerificationCheck(TypedDict):
+    kind: CheckKind
+    #: The path the check judges.
+    path: Optional[str]
+    #: Every path the check read, in order.
+    fields: List[str]
+    status: CheckStatus
+    expected: Union[float, str, None]
+    actual: Union[float, str, None]
+    difference: Optional[float]
+    page: Optional[int]
+    message: str
+
+
+class Repair(TypedDict):
+    page: int
+    bbox: Optional[List[float]]
+    band: Optional[List[float]]
+    path: str
+    before: Union[str, float, None]
+    after: Union[str, float, None]
+    tier: Literal["lite", "flash", "argon"]
+    accepted: bool
+
+
+class BarcodeMatch(TypedDict):
+    field: str
+    path: str
+    status: Literal["match", "mismatch"]
+
+
+class BarcodeRead(TypedDict):
+    format: str
+    payload: BarcodePayload
+    page: Optional[int]
+    bbox: Optional[List[float]]
+    text: str
+    fields: Dict[str, str]
+    matches: List[BarcodeMatch]
+
+
+class Coverage(TypedDict):
+    #: Required non-null values.
+    values: int
+    #: How many of them carry at least one field check.
+    checked: int
+
+
+class Verification(TypedDict):
+    status: VerificationStatus
+    math_balanced: Optional[bool]
+    coverage: Coverage
+    checks: List[VerificationCheck]
+    repairs: List[Repair]
+    barcodes: List[BarcodeRead]
+
+
+class JobWarning(TypedDict):
+    code: str
+    message: str
+    document: Optional[int]
+    page: Optional[int]
+
+
+class DocumentDuplicate(TypedDict):
+    job_id: str
+    match_type: Literal["semantic"]
+
+
+class JobDocument(TypedDict):
+    index: int
+    name: str
+    source: DocumentOrigin
+    kind: FileKind
+    pages: int
+    digital_pages: int
+    ocr_pages: int
+    repaired_fields: int
+    data: Optional[Dict[str, Any]]
+    #: Keyed by data path, like "grand_total" or "line_items[3].total".
+    provenance: Dict[str, FieldProvenance]
+    verification: Verification
+    duplicate: Optional[DocumentDuplicate]
+
+
+class Job(JobSummary):
+    """A job. data and verification are set only when it succeeded with exactly one document; see documents."""
+
+    data: Optional[Dict[str, Any]]
+    verification: Optional[Verification]
+    documents: List[JobDocument]
+    warnings: List[JobWarning]
+
+
+JsonSchemaType = Literal["object", "array", "string", "number", "integer", "boolean", "null"]
+JsonSchemaFormat = Literal["date", "date-time", "time", "currency", "country", "email", "uri", "iban"]
+
+
+class JsonSchema(TypedDict, total=False):
+    type: Union[JsonSchemaType, List[JsonSchemaType]]
+    description: str
+    properties: Dict[str, JsonSchema]
+    required: List[str]
+    additionalProperties: bool
+    items: JsonSchema
+    enum: List[Union[str, float, bool, None]]
+    format: JsonSchemaFormat
+    minimum: float
+    maximum: float
+    title: str
+    readOnly: bool
+
+
+class _IsoDateRule(TypedDict):
+    field: str
+    transform: Literal["iso_date"]
+
+
+class IsoDateRule(_IsoDateRule, total=False):
+    day_first: bool
+
+
+class IsoCurrencyRule(TypedDict):
+    field: str
+    transform: Literal["iso_currency"]
+
+
+class _NetOfVatRule(TypedDict):
+    field: str
+    transform: Literal["net_of_vat"]
+
+
+class NetOfVatRule(_NetOfVatRule, total=False):
+    vat_rate: float
+
+
+class _RegexRule(TypedDict):
+    field: str
+    transform: Literal["regex"]
+    pattern: str
+    replacement: str
+
+
+class RegexRule(_RegexRule, total=False):
+    flags: str
+
+
+class _EnumMapRule(TypedDict):
+    field: str
+    transform: Literal["enum_map"]
+    map: Dict[str, str]
+
+
+class EnumMapRule(_EnumMapRule, total=False):
+    fallback: str
+
+
+class InstructionRule(TypedDict):
+    field: str
+    transform: Literal["instruction"]
+    text: str
+
+
+FieldRule = Union[IsoDateRule, IsoCurrencyRule, NetOfVatRule, RegexRule, EnumMapRule, InstructionRule]
+
+
+class _GlAccount(TypedDict):
+    code: str
+    name: str
+
+
+class GlAccount(_GlAccount, total=False):
+    keywords: List[str]
+    description: str
+
+
+class SchemaFromSampleData(TypedDict):
+    schema: JsonSchema
+    sample: Dict[str, Any]
+
+
+class Deleted(TypedDict):
+    id: str
+    deleted: bool
+
+
+class Upload(TypedDict):
+    upload_id: str
+    method: Literal["PUT"]
+    url: str
+    max_bytes: int
+    expires_at: str
+
+
+class UploadedFile(TypedDict):
+    upload_id: str
+    bytes: int
+    #: None when the answer to the PUT was lost and a retry found the link already used.
+    sha256: Optional[str]
+
+
+class Schema(TypedDict):
+    id: str
+    name: str
+    description: Optional[str]
+    preset: Optional[Preset]
+    json_schema: Optional[JsonSchema]
+    field_rules: List[FieldRule]
+    gl_accounts: List[GlAccount]
+    version: int
+    created_at: str
+    updated_at: str
+
+
+class InboxVerification(TypedDict):
+    received_at: str
+    source: str
+    link: Optional[str]
+    code: Optional[str]
+    via: str
+
+
+class Inbox(TypedDict):
+    id: str
+    address: str
+    local_part: str
+    forwarding_address: Optional[str]
+    preset: Optional[Preset]
+    schema_id: Optional[str]
+    webhook_url: Optional[str]
+    allowed_senders: List[str]
+    allowed_domains: List[str]
+    accept_anyone: bool
+    daily_page_cap: int
+    status: Literal["active", "paused"]
+    #: The last confirmation mail a mail provider sent to the address, like a Gmail forwarding code.
+    last_verification: Optional[InboxVerification]
+    created_at: str
+
+
+class InboxEvent(TypedDict):
+    id: str
+    from_domain: Optional[str]
+    reason: str
+    created_at: str
+
+
+class VaultPassword(TypedDict):
+    id: str
+    label: str
+    created_at: str
+
+
+class JobEvent(TypedDict):
+    id: str
+    type: Literal["job.succeeded", "job.discrepancy_flagged", "job.failed"]
+    created_at: str
+    data: Job
+
+
+class InboxVerificationData(InboxVerification):
+    inbox_id: str
+    address: str
+
+
+class InboxVerificationEvent(TypedDict):
+    id: str
+    type: Literal["inbox.verification_received"]
+    created_at: str
+    data: InboxVerificationData
+
+
+class WebhookTestData(TypedDict):
+    account_id: str
+
+
+class WebhookTestEvent(TypedDict):
+    id: str
+    type: Literal["webhook.test"]
+    created_at: str
+    data: WebhookTestData
+
+
+WebhookEvent = Union[JobEvent, InboxVerificationEvent, WebhookTestEvent]
+"""The id stays the same across delivery attempts; use it to drop repeats."""

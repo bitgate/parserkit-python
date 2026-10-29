@@ -1,0 +1,51 @@
+{
+  "invoice": {
+    "": "InvoiceData",
+    "vendor": "Party",
+    "customer": "Party",
+    "line_items[]": "InvoiceLineItem",
+    "taxes[]": "TaxLine",
+    "payment": "PaymentDetails"
+  },
+  "receipt": {
+    "": "ReceiptData",
+    "merchant": "ReceiptMerchant",
+    "items[]": "ReceiptItem",
+    "taxes[]": "TaxLine",
+    "payment": "ReceiptPayment"
+  },
+  "bank_statement": {
+    "": "BankStatementData",
+    "bank": "StatementBank",
+    "account": "StatementAccount",
+    "transactions[]": "StatementTransaction"
+  },
+  "resume": {
+    "": "ResumeData",
+    "links[]": "ResumeLink",
+    "experience[]": "ResumeExperience",
+    "education[]": "ResumeEducation",
+    "languages[]": "ResumeLanguage",
+    "certifications[]": "ResumeCertification"
+  },
+  "purchase_order": {
+    "": "PurchaseOrderData",
+    "buyer": "Party",
+    "supplier": "Party",
+    "line_items[]": "PurchaseOrderLineItem",
+    "taxes[]": "TaxLine"
+  },
+  "bill_of_lading": {
+    "": "BillOfLadingData",
+    "shipper": "Party",
+    "consignee": "Party",
+    "notify_party": "Party",
+    "containers[]": "ShippingContainer",
+    "goods[]": "BillOfLadingGoods"
+  },
+  "generic_table": {
+    "": "GenericTableData",
+    "tables[]": "ExtractedTable",
+    "tables[].columns[]": "TableColumn"
+  }
+}
