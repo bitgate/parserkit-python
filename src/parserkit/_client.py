@@ -10,7 +10,7 @@ import secrets
 import time
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, Type, TypeVar, Union, cast
+from typing import Any, BinaryIO, Dict, List, Literal, Optional, Sequence, Tuple, Type, TypeVar, Union, cast
 
 import httpx
 
@@ -278,6 +278,11 @@ def _job_id(job: Union[str, JobSummary]) -> str:
 
 def _partial_of(target: Path) -> Path:
     return target.parent / f".{target.name}.{secrets.token_hex(8)}.part"
+
+
+def _open_private(path: Path) -> BinaryIO:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    return os.fdopen(fd, "wb")
 
 
 class Jobs:
@@ -714,13 +719,13 @@ class Files:
         )
         response = opened.response
 
-        # A fresh random name opened with "xb" never reuses or follows a file or link that is already there
+        # A fresh random name created exclusively, for the owner only, never reuses or follows what is already there
         partial = _partial_of(target)
         created = False
         failure: Optional[httpx.RequestError] = None
         try:
             meter = _flow.DownloadMeter(self._config, opened)
-            with open(partial, "xb") as handle:
+            with _open_private(partial) as handle:
                 created = True
                 try:
                     for chunk in response.iter_bytes():
@@ -1299,13 +1304,13 @@ class AsyncFiles:
         )
         response = opened.response
 
-        # A fresh random name opened with "xb" never reuses or follows a file or link that is already there
+        # A fresh random name created exclusively, for the owner only, never reuses or follows what is already there
         partial = _partial_of(target)
         created = False
         failure: Optional[httpx.RequestError] = None
         try:
             meter = _flow.DownloadMeter(self._config, opened)
-            with open(partial, "xb") as handle:
+            with _open_private(partial) as handle:
                 created = True
                 try:
                     async for chunk in response.aiter_bytes():

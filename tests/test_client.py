@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Any, Callable, Iterator, List, Optional, Tuple, cast
 
@@ -701,6 +702,17 @@ def test_downloads_to_a_path_atomically(tmp_path: Path) -> None:
     )
     assert target.read_bytes() == b"a,b\n1,2\n"
     assert os.listdir(tmp_path / "out") == ["invoice.csv"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_saves_downloads_for_the_owner_only(tmp_path: Path) -> None:
+    mock = Mock(httpx.Response(200, content=b"1234567"))
+    previous = os.umask(0)
+    try:
+        target = mock.client().files.download_to(output(), tmp_path / "out.json")
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
 
 
 def test_never_reuses_or_follows_an_existing_part_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

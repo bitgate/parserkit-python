@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import stat
 from pathlib import Path
 from typing import Any, Awaitable, Iterator, List, TypeVar
 
@@ -111,6 +112,17 @@ def test_downloads_to_a_path(tmp_path: Path) -> None:
     target = run(mock.async_client().files.download_to(output(bytes=2), tmp_path / "out.json"))
     assert target.read_bytes() == b"{}"
     assert os.listdir(tmp_path) == ["out.json"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_saves_downloads_for_the_owner_only(tmp_path: Path) -> None:
+    mock = Mock(httpx.Response(200, content=b"{}"))
+    previous = os.umask(0)
+    try:
+        target = run(mock.async_client().files.download_to(output(bytes=2), tmp_path / "out.json"))
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
 
 
 def test_cleans_up_a_failed_download(tmp_path: Path) -> None:

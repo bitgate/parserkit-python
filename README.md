@@ -150,7 +150,7 @@ data = client.files.download(job, "output.xlsx")
 client.files.download_to(job, "exports/xero.csv", name="xero.csv")
 ```
 
-`download_to` writes to a temporary file next to the target and renames it when complete. An expired link is refreshed through `jobs.get` once.
+`download_to` writes to a temporary file next to the target and renames it when complete. The file is created readable and writable by your user only (mode `0600`), since outputs hold statements and invoices. An expired link is refreshed through `jobs.get` once.
 
 A download must be exactly the size its output lists (`bytes`): a longer or shorter body raises `INVALID_RESPONSE`, and `download_to` removes the temporary file. An output that lists no size is capped at `max_download_bytes` (200 MB by default).
 
