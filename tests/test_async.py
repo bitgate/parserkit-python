@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import stat
 from pathlib import Path
-from typing import Any, Awaitable, Iterator, List, TypeVar
+from typing import Any, Awaitable, Iterator, List, TypeVar, cast
 
 import httpx
 import pytest
@@ -106,11 +107,51 @@ def test_sends_a_stable_key_with_a_sample() -> None:
     assert first == second
 
 
+def test_redacts_the_message_of_every_failed_job_returned() -> None:
+    signed = "https://files.parserkit.com/f/x/output.json?exp=1&sig=secret-signature"
+    failed = job(status="failed", error={"code": "FETCH_FAILED", "message": f"cannot fetch {signed}"}, data=None)
+    mock = Mock(json_response(failed), json_response({"items": [failed], "next_cursor": None}))
+    client = mock.async_client()
+
+    async def fetch() -> List[Any]:
+        got = await client.jobs.get("job_0123456789abcdef")
+        return [got, *[item async for item in client.jobs.list()]]
+
+    redacted = "cannot fetch https://files.parserkit.com/f/x/output.json?[redacted]"
+    assert [item["error"]["message"] for item in run(fetch())] == [redacted, redacted]
+
+
 def test_downloads_to_a_path(tmp_path: Path) -> None:
     mock = Mock(httpx.Response(200, content=b"{}"))
-    target = run(mock.async_client().files.download_to(output(), tmp_path / "out.json"))
+    target = run(mock.async_client().files.download_to(output(bytes=2), tmp_path / "out.json"))
     assert target.read_bytes() == b"{}"
     assert os.listdir(tmp_path) == ["out.json"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_saves_downloads_for_the_owner_only(tmp_path: Path) -> None:
+    mock = Mock(httpx.Response(200, content=b"{}"))
+    previous = os.umask(0)
+    try:
+        target = run(mock.async_client().files.download_to(output(bytes=2), tmp_path / "out.json"))
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_checks_the_output_then_makes_directories_for_the_owner_only(tmp_path: Path) -> None:
+    mock = Mock(httpx.Response(200, content=b"{}"))
+    client = mock.async_client()
+    with pytest.raises(ParserkitError):
+        run(client.files.download_to(output(url="https://evil.example/f?sig=s"), tmp_path / "new" / "out.json"))
+    assert os.listdir(tmp_path) == []
+    previous = os.umask(0)
+    try:
+        run(client.files.download_to(output(bytes=2), tmp_path / "a" / "b" / "out.json"))
+    finally:
+        os.umask(previous)
+    assert [stat.S_IMODE(os.stat(level).st_mode) for level in (tmp_path / "a", tmp_path / "a" / "b")] == [0o700, 0o700]
 
 
 def test_cleans_up_a_failed_download(tmp_path: Path) -> None:
@@ -127,6 +168,104 @@ def test_cleans_up_a_failed_download(tmp_path: Path) -> None:
     with pytest.raises(NetworkError):
         run(mock.async_client().files.download_to(output(), tmp_path / "out.json"))
     assert os.listdir(tmp_path) == []
+
+
+class Chunks(httpx.AsyncByteStream):
+    def __init__(self, *chunks: bytes) -> None:
+        self.chunks = chunks
+
+    async def __aiter__(self) -> Any:
+        for chunk in self.chunks:
+            yield chunk
+
+
+@pytest.mark.parametrize(("chunks", "why"), [((b"1234", b"5678"), "ran past 7 bytes"), ((b"12",), "after 2 of 7")])
+def test_holds_a_download_to_its_size(tmp_path: Path, chunks: Any, why: str) -> None:
+    mock = Mock(httpx.Response(200, stream=Chunks(*chunks)), httpx.Response(200, stream=Chunks(*chunks)))
+    client = mock.async_client()
+    with pytest.raises(ParserkitError) as fetched:
+        run(client.files.download(output()))
+    assert fetched.value.code == "INVALID_RESPONSE"
+    assert why in fetched.value.message
+    with pytest.raises(ParserkitError) as saved:
+        run(client.files.download_to(output(), tmp_path / "out.json"))
+    assert why in saved.value.message
+    assert os.listdir(tmp_path) == []
+
+
+def test_refuses_an_output_listed_over_max_download_bytes(tmp_path: Path) -> None:
+    mock = Mock()
+    client = mock.async_client(max_download_bytes=6)
+    with pytest.raises(ParserkitError) as fetched:
+        run(client.files.download(output()))
+    assert fetched.value.code == "FILE_TOO_LARGE"
+    with pytest.raises(ParserkitError) as saved:
+        run(client.files.download_to(output(), tmp_path / "out.json"))
+    assert saved.value.details == {"bytes": 7, "max_download_bytes": 6}
+    expired = job(outputs=[output(expires_at="2001-01-01T00:00:00.000Z")])
+    with pytest.raises(ParserkitError) as refreshed:
+        run(client.files.download(expired, "output.json"))
+    assert refreshed.value.code == "FILE_TOO_LARGE"
+    assert mock.calls == []
+
+
+def test_downloads_into_a_bytearray() -> None:
+    mock = Mock(httpx.Response(200, stream=Chunks(b"1234", b"567")), httpx.Response(200, stream=Chunks(b"12", b"3")))
+    client = mock.async_client()
+    assert run(client.files.download(output())) == bytearray(b"1234567")
+    unsized = {key: value for key, value in output().items() if key != "bytes"}
+    data = run(client.files.download(cast(Any, unsized)))
+    assert isinstance(data, bytearray)
+    assert data == b"123"
+
+
+def test_loads_omitted_data_from_data_url() -> None:
+    document = {"index": 0, "name": "a.pdf", "data": {"total": 121}, "provenance": {}, "verification": None}
+    omitted = job(
+        data=None,
+        data_omitted=True,
+        documents=[{**document, "data": None, "provenance": None}],
+        data_url="https://files.parserkit.com/d/x/data.json?exp=1&sig=s",
+        data_url_expires_at="2999-01-01T00:00:00.000Z",
+    )
+    mock = Mock(json_response(omitted), json_response({"documents": [document], "warnings": []}))
+    client = mock.async_client()
+    result = run(client.jobs.get("job_0123456789abcdef"))
+    assert result["data"] is None
+    loaded = run(client.jobs.load_data(result))
+    assert loaded["data"] == {"total": 121}
+    assert loaded["documents"] == [document]
+    assert run(client.jobs.load_data(loaded)) is loaded
+
+
+def test_returns_a_refreshed_job_whose_data_came_inline() -> None:
+    document = {"index": 0, "name": "a.pdf", "data": None, "provenance": None, "verification": None}
+    omitted = job(
+        data=None,
+        data_omitted=True,
+        documents=[document],
+        data_url="https://files.parserkit.com/d/x/data.json?exp=1&sig=s",
+        data_url_expires_at="2000-01-01T00:00:00.000Z",
+    )
+    mock = Mock(json_response(job()))
+    assert run(mock.async_client().jobs.load_data(omitted)) == job()
+    assert len(mock.calls) == 1
+
+
+def test_redacts_the_request_id_of_a_data_file() -> None:
+    document = {"index": 0, "name": "a.pdf", "data": None, "provenance": None, "verification": None}
+    omitted = job(
+        data=None,
+        data_omitted=True,
+        documents=[document],
+        data_url="https://files.parserkit.com/d/x/data.json?exp=1&sig=s",
+        data_url_expires_at="2999-01-01T00:00:00.000Z",
+    )
+    leaky = "https://files.parserkit.com/f/x?sig=secret-signature"
+    mock = Mock(httpx.Response(200, content=b"not json", headers={"request-id": leaky}))
+    with pytest.raises(ParserkitError) as info:
+        run(mock.async_client().jobs.load_data(omitted))
+    assert info.value.request_id == "https://files.parserkit.com/f/x?[redacted]"
 
 
 def test_refuses_links_off_the_file_host() -> None:

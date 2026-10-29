@@ -113,7 +113,7 @@ job = client.parse(
 
 ## Files and uploads
 
-`file` takes a path (`str` or `pathlib.Path`), `bytes`, or a file opened in binary mode. Files up to 25 MB (25,000,000 bytes) go straight into the request. Bigger files are sent to a signed upload link first; `parse` does this for you, streaming from disk when you pass a path. The API takes up to 100 MB (100,000,000 bytes) per file and answers `INVALID_REQUEST` for a bigger upload. Your key's daily upload allowance also applies; past it the API answers `RATE_LIMITED` with a `Retry-After` until midnight UTC.
+`file` takes a path (`str` or `pathlib.Path`), `bytes`, or a file opened in binary mode. Files up to 25 MB (25,000,000 bytes) go straight into the request. Bigger files are sent to a signed upload link first; `parse` does this for you, streaming from disk when you pass a path. The API takes up to 100 MB (100,000,000 bytes) per file and answers 413 `FILE_TOO_LARGE` for a bigger upload. Your key's daily upload allowance also applies; past it the API answers `RATE_LIMITED` with a `Retry-After` until midnight UTC.
 
 ```python
 job = client.parse("scan.tiff", preset="generic_table")
@@ -126,6 +126,8 @@ uploaded = client.uploads.upload("archive.zip")
 job = client.parse(upload_id=uploaded["upload_id"], preset="invoice")
 ```
 
+An upload link takes one file. If it already holds one (409 `UPLOAD_ALREADY_RECEIVED`, say after a lost answer), the upload counts as done only when the file's sha256 matches what was sent; otherwise that error is raised. A link still busy with another PUT (409 `CONFLICT`) is retried with backoff, and an expired link (410 `UPLOAD_EXPIRED`) is raised at once.
+
 ## Waiting and jobs
 
 `parse` waits up to 15 minutes by default (`wait_timeout`, in seconds). To start a job and come back later:
@@ -136,20 +138,35 @@ started = client.parse(file_url=file_url, preset="invoice", wait=False)
 job = client.jobs.wait(started["id"])
 ```
 
+- `wait=False` sends `?wait=0`, so the API answers at once; `wait_s` is ignored then.
 - `jobs.get(job_id)` returns the job in any state, a failed one included.
 - `jobs.wait(job_id)` raises `JobFailedError` if it fails and `WaitTimeoutError` (with the last snapshot in `error.job`) if time runs out.
 - `jobs.list(status="succeeded")` walks every page as you iterate.
+- A job answer may be up to 72 MB (`MAX_JOB_RESPONSE_BYTES`); every other answer is capped at 10 MB (`MAX_RESPONSE_BYTES`).
+
+### Big results
+
+When the data is too big to send inline, a succeeded job has `data_omitted` set: `data`, `verification` and each document's `data`, `provenance` and `verification` are `None`, and `data_url` links to them. `jobs.load_data` fetches them and returns the job as if they had come inline; a job with inline data comes back as it is.
+
+```python
+job = client.jobs.load_data(job)
+print(job["data"])  # None when the job has more than one document; see job["documents"]
+```
+
+The link is signed: an expired or rejected one is refreshed through `jobs.get` once, and a refreshed job that carries its data inline comes back as it is. `DATA_UNAVAILABLE` means the data cannot be had: no link, a link still expired after the refresh, or data that does not match the job's documents.
 
 ### Downloads
 
 Outputs (`output.json`, `output.xlsx`, `output.csv`, `quickbooks.csv`, `xero.csv`) come as signed links. Treat them like secrets.
 
 ```python
-data = client.files.download(job, "output.xlsx")
+data = client.files.download(job, "output.xlsx")  # a bytearray
 client.files.download_to(job, "exports/xero.csv", name="xero.csv")
 ```
 
-`download_to` writes to a temporary file next to the target and renames it when complete. An expired link is refreshed through `jobs.get` once.
+`download_to` writes to a temporary file next to the target and renames it when complete. The file is created readable and writable by your user only (mode `0600`), and missing directories for your user only (mode `0700`), since outputs hold statements and invoices. An expired link is refreshed through `jobs.get` once.
+
+A download must be exactly the size its output lists (`bytes`): a longer or shorter body raises `INVALID_RESPONSE`, and `download_to` removes the temporary file. `max_download_bytes` (128 MiB by default) caps every download: an output that lists a bigger size raises `FILE_TOO_LARGE` before any request, and one that lists no size stops there.
 
 ## Async
 
@@ -249,7 +266,7 @@ client.vault.passwords.create(label="Bank statements", password="s3cret")
 
 ## Errors and retries
 
-Every error is a `ParserkitError` with `code`, `message`, `status` (`None` when no HTTP answer came back) and `request_id` (set on `INTERNAL` errors; quote it to support).
+Every error is a `ParserkitError` with `code`, `message`, `status` (`None` when no HTTP answer came back) and `request_id` (the answer's `Request-Id`, also at the end of the message; quote it to support).
 
 ```python
 from parserkit import JobFailedError, ParserkitError
@@ -269,7 +286,7 @@ except ParserkitError as error:
 - Creating or updating a schema, inbox or vault password sends no key and is retried only on 429, because the API cannot tell a repeat from a new request. If you retry one yourself after a lost answer, a schema name or inbox address that already exists answers 409 `CONFLICT`.
 - `Retry-After` is honoured up to 60 seconds. A longer one means a daily cap; the error is raised at once with `error.retry_after` set.
 - Other 4xx answers are not retried. `INVALID_REQUEST` and `INVALID_SCHEMA` list what is wrong in `error.issues`.
-- Redirects are never followed. Signed upload and download links are only fetched over https from `files.parserkit.com` or the API host (see `file_hosts`), and never get the API key. The SDK also strips their signatures from `httpx` log lines.
+- Redirects are never followed. Signed upload and download links are only fetched over https from `files.parserkit.com` or the API host (see `file_hosts`), and never get the API key. The SDK strips the query from every file-host URL in `httpx` log lines, and the key, every URL query and any `user:password@` in a URL from the text of any answer (request ids included) that becomes an error.
 
 ## Options
 
@@ -278,13 +295,16 @@ client = Parserkit(
     api_key="pkit_live_...",  # defaults to PARSERKIT_API_KEY
     base_url="https://api.parserkit.com",  # https, or http on localhost
     timeout=60.0,  # seconds per attempt; long polls and file transfers get more
-    max_retries=3,
-    file_hosts=["files.parserkit.com", "api.parserkit.com"],  # hosts signed links may use; follows base_url by default
+    max_retries=3,  # at most 10
+    max_download_bytes=134_217_728,  # cap for every download
+    file_hosts=["files.parserkit.com", "api.parserkit.com"],  # hosts signed links may use; default_file_hosts(base_url)
     http_client=httpx.Client(proxy="http://proxy.internal:3128"),  # your own client, for proxies or custom TLS
 )
 ```
 
 Every method takes `timeout` and `max_retries` keyword arguments for that call. Close the client with `client.close()` or use it as a context manager; a client you pass in yourself is left open.
+
+Requests made through your own `http_client` pass its transport, proxies, TLS settings and event hooks, which all see the `Authorization` header and the signed links, so trust them like the key. Its cookie jar keeps any cookie the API or a file host sets. Its `auth`, `base_url`, `headers`, `params`, `cookies`, `timeout` and `follow_redirects` are never applied.
 
 ## License
 

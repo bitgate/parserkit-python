@@ -2,7 +2,6 @@
 
 from ._client import (
     DEFAULT_BASE_URL,
-    DEFAULT_FILE_HOSTS,
     AsyncFiles,
     AsyncInboxes,
     AsyncJobs,
@@ -20,6 +19,7 @@ from ._client import (
     Vault,
     VaultPasswords,
     Webhooks,
+    default_file_hosts,
 )
 from ._errors import (
     ApiErrorCode,
@@ -34,7 +34,7 @@ from ._errors import (
     WaitTimeoutError,
     WebhookVerificationError,
 )
-from ._flow import MAX_RESPONSE_BYTES, MULTIPART_MAX_BYTES
+from ._flow import MAX_JOB_RESPONSE_BYTES, MAX_RESPONSE_BYTES, MULTIPART_MAX_BYTES
 from ._pagination import MAX_PAGES, AsyncPaginator, Page, Paginator
 from ._presets import (
     PRESETS,
@@ -132,8 +132,8 @@ __version__ = VERSION
 
 __all__ = [
     "DEFAULT_BASE_URL",
-    "DEFAULT_FILE_HOSTS",
     "DEFAULT_TOLERANCE_S",
+    "MAX_JOB_RESPONSE_BYTES",
     "MAX_PAGES",
     "MAX_RESPONSE_BYTES",
     "MULTIPART_MAX_BYTES",
@@ -256,5 +256,6 @@ __all__ = [
     "WebhookVerificationError",
     "Webhooks",
     "__version__",
+    "default_file_hosts",
     "verify_webhook",
 ]

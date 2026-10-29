@@ -10,7 +10,7 @@ import secrets
 import time
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, Type, TypeVar, Union, cast
+from typing import Any, BinaryIO, Dict, List, Literal, Optional, Sequence, Set, Tuple, Type, TypeVar, Union, cast
 
 import httpx
 
@@ -46,12 +46,10 @@ T = TypeVar("T")
 
 DEFAULT_BASE_URL = "https://api.parserkit.com"
 
-DEFAULT_FILE_HOSTS: Tuple[str, ...] = ("files.parserkit.com", "api.parserkit.com")
-"""Where signed links may point with the default base URL. Another base URL allows files.<its host minus "api."> and its own host."""
-
 DEFAULT_TIMEOUT_S = 60.0
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_WAIT_TIMEOUT_S = 900.0
+DEFAULT_MAX_DOWNLOAD_BYTES = 134_217_728
 
 FileSource = Union[JobSummary, JobOutput]
 StrPath = Union[str, "os.PathLike[str]"]
@@ -59,7 +57,7 @@ InboxStatus = Literal["active", "paused"]
 
 
 class _SignedLinkFilter(logging.Filter):
-    """httpx logs every request URL at INFO; signed links lose their query string on the way."""
+    """httpx logs every request URL at INFO; links to a file host lose their query string on the way."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple):
@@ -68,8 +66,8 @@ class _SignedLinkFilter(logging.Filter):
 
 
 def _redact_link(arg: object) -> object:
-    if isinstance(arg, httpx.URL) and b"sig=" in arg.query:
-        return f"{str(arg).split('?', 1)[0]}?[redacted]"
+    if isinstance(arg, httpx.URL) and (arg.query or arg.fragment) and _flow.netloc_of(arg) in _LOGGED_FILE_HOSTS:
+        return f"{str(arg).split('?', 1)[0].split('#', 1)[0]}?[redacted]"
     return arg
 
 
@@ -102,29 +100,44 @@ def _parse_base_url(value: str) -> Tuple[str, str, bool]:
     return f"{parsed.scheme}://{netloc}{parsed.path.rstrip('/')}", netloc, local
 
 
+def default_file_hosts(base_url: str = DEFAULT_BASE_URL) -> Tuple[str, ...]:
+    """Where signed links may point for a base URL: files.<its host minus "api."> and its own host."""
+    host = _parse_base_url(base_url)[1]
+    return (f"files.{re.sub(r'^api[.]', '', host)}", host)
+
+
+_LOGGED_FILE_HOSTS: Set[str] = set(default_file_hosts())
+
+
 def _config(
     api_key: Optional[str],
     base_url: Optional[str],
     timeout: float,
     max_retries: int,
     file_hosts: Optional[Sequence[str]],
+    max_download_bytes: int,
 ) -> Config:
     key = os.environ.get("PARSERKIT_API_KEY") if api_key is None else api_key
     if not isinstance(key, str) or not key.strip():
         raise ParserkitError("MISSING_API_KEY", "pass api_key or set the PARSERKIT_API_KEY environment variable")
-    base, host, local = _parse_base_url(DEFAULT_BASE_URL if base_url is None else base_url)
+    base, _, local = _parse_base_url(DEFAULT_BASE_URL if base_url is None else base_url)
     if isinstance(file_hosts, str):
         raise TypeError("file_hosts must be a list of hosts, not one string")
-    hosts = (f"files.{re.sub(r'^api[.]', '', host)}", host) if file_hosts is None else tuple(file_hosts)
-    return Config(
+    hosts = default_file_hosts(base) if file_hosts is None else tuple(file_hosts)
+    if not _flow.is_count(max_download_bytes) or max_download_bytes == 0:
+        raise ValueError("max_download_bytes must be a whole number of bytes, more than 0")
+    config = Config(
         base_url=base,
         timeout=_flow.check_timeout(timeout),
         max_retries=_flow.check_retries(max_retries),
         user_agent=f"parserkit-python/{VERSION}",
         file_hosts=frozenset(value.strip().lower() for value in hosts),
         local=local,
+        max_download_bytes=max_download_bytes,
         api_key=key.strip(),
     )
+    _LOGGED_FILE_HOSTS.update(config.file_hosts)
+    return config
 
 
 class _Driver:
@@ -158,7 +171,7 @@ class _Driver:
         response = self.http.send(request, stream=True, auth=None, follow_redirects=False)
         if call.stream and response.is_success:
             return Received(response.status_code, response.headers, response=response)
-        reader = _flow.BodyReader(response)
+        reader = _flow.BodyReader(response, call.max_bytes)
         try:
             if reader.complete:
                 for chunk in response.iter_bytes():
@@ -200,7 +213,7 @@ class _AsyncDriver:
         response = await self.http.send(request, stream=True, auth=None, follow_redirects=False)
         if call.stream and response.is_success:
             return Received(response.status_code, response.headers, response=response)
-        reader = _flow.BodyReader(response)
+        reader = _flow.BodyReader(response, call.max_bytes)
         try:
             if reader.complete:
                 async for chunk in response.aiter_bytes():
@@ -224,11 +237,13 @@ def _parse_request(
     idempotency_key: Optional[str],
     options: Options,
 ) -> ParseRequest:
+    # Without wait the API must answer at once, so wait_s does not apply
+    hold_s = _flow.clamp_wait(wait_s, _flow.MAX_WAIT_S)
     return ParseRequest(
         source=Source(file, file_url, upload_id, file_name, content_type),
         fields=fields,
         wait=wait,
-        wait_s=_flow.clamp_wait(wait_s, _flow.MAX_WAIT_S if wait else 0),
+        wait_s=hold_s if wait else 0,
         wait_timeout=_flow.check_wait_timeout(wait_timeout),
         idempotency_key=idempotency_key,
         options=options,
@@ -259,12 +274,84 @@ def _paged(
     return _flow.page_flow(config, path, {**query, "cursor": cursor}, options)
 
 
+def _job_page(
+    config: Config, query: Dict[str, Any], options: Options, cursor: Optional[str]
+) -> Flow[Tuple[List[Any], Optional[str]]]:
+    items, next_cursor = yield from _paged(config, "/v1/jobs", query, options, cursor)
+    return [_flow.clean_job(config, item) for item in items], next_cursor
+
+
 def _job_id(job: Union[str, JobSummary]) -> str:
-    return job if isinstance(job, str) else job["id"]
+    job_id = job if isinstance(job, str) else job.get("id")
+    if not isinstance(job_id, str):
+        raise ParserkitError("INVALID_RESPONSE", "the job has no id")
+    return job_id
 
 
 def _partial_of(target: Path) -> Path:
     return target.parent / f".{target.name}.{secrets.token_hex(8)}.part"
+
+
+def _read_all(config: Config, opened: _flow.Opened) -> bytearray:
+    response = opened.response
+    failure: Optional[httpx.RequestError] = None
+    try:
+        meter = _flow.DownloadMeter(config, opened)
+        data = meter.buffer()
+        try:
+            for chunk in response.iter_bytes():
+                meter.fill(data, chunk)
+        except httpx.RequestError as caught:
+            failure = caught
+        else:
+            meter.finish()
+            return data
+    finally:
+        response.close()
+    raise _flow.network_error(config, failure, str(response.request.url))
+
+
+async def _aread_all(config: Config, opened: _flow.Opened) -> bytearray:
+    response = opened.response
+    failure: Optional[httpx.RequestError] = None
+    try:
+        meter = _flow.DownloadMeter(config, opened)
+        data = meter.buffer()
+        try:
+            async for chunk in response.aiter_bytes():
+                meter.fill(data, chunk)
+        except httpx.RequestError as caught:
+            failure = caught
+        else:
+            meter.finish()
+            return data
+    finally:
+        await response.aclose()
+    raise _flow.network_error(config, failure, str(response.request.url))
+
+
+def _open_private(path: Path) -> BinaryIO:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        return os.fdopen(fd, "wb")
+    except BaseException:
+        os.close(fd)
+        path.unlink(missing_ok=True)
+        raise
+
+
+def _mkdir_private(directory: Path) -> None:
+    """Creates each missing level of the directory for the owner only."""
+    missing: List[Path] = []
+    while not directory.is_dir() and directory.parent != directory:
+        missing.append(directory)
+        directory = directory.parent
+    for level in reversed(missing):
+        try:
+            os.mkdir(level, 0o700)
+        except FileExistsError:
+            if not level.is_dir():
+                raise
 
 
 class Jobs:
@@ -297,7 +384,7 @@ class Jobs:
         """Jobs, newest first. Iterate it for every job; it fetches pages as you go."""
         options = _flow.options_of(timeout, max_retries)
         query = _list_query(limit, status=status, source=source)
-        return Paginator(lambda at: self._driver.run(_paged(self._config, "/v1/jobs", query, options, at)), cursor)
+        return Paginator(lambda at: self._driver.run(_job_page(self._config, query, options, at)), cursor)
 
     def wait(
         self,
@@ -315,6 +402,17 @@ class Jobs:
             self._config, _job_id(job), None, deadline, _flow.clamp_wait(wait_s, _flow.MAX_WAIT_S), options
         )
         return self._driver.run(flow)
+
+    def load_data(self, job: Job, *, timeout: Optional[float] = None, max_retries: Optional[int] = None) -> Job:
+        """Returns the job with its data: as it is when it came inline, else fetched from data_url (data_omitted)."""
+        if job.get("data_omitted") is not True:
+            return job
+        options = _flow.options_of(timeout, max_retries)
+        current, opened = self._driver.run(_flow.open_data_flow(self._config, job, options))
+        if opened is None:
+            return current
+        request_id = self._config.request_id(opened.response.headers)
+        return _flow.with_data(current, _read_all(self._config, opened), request_id)
 
 
 class Uploads:
@@ -662,21 +760,12 @@ class Files:
         *,
         timeout: Optional[float] = None,
         max_retries: Optional[int] = None,
-    ) -> bytes:
-        """Fetches an output as bytes: pass an output, or a job and the output name. Expired links are refreshed once."""
-        response = self._driver.run(
+    ) -> bytearray:
+        """Fetches an output into a bytearray: pass an output, or a job and the output name. Expired links are refreshed once."""
+        opened = self._driver.run(
             _flow.open_output_flow(self._config, source, name, _flow.options_of(timeout, max_retries))
         )
-        failure: Optional[httpx.RequestError] = None
-        try:
-            try:
-                return response.read()
-            except httpx.RequestError as caught:
-                failure = caught
-        finally:
-            response.close()
-        assert failure is not None
-        raise _flow.network_error(self._config, failure, str(response.request.url))
+        return _read_all(self._config, opened)
 
     def download_to(
         self,
@@ -689,23 +778,28 @@ class Files:
     ) -> Path:
         """Streams an output to a file. It lands under its final name only once complete."""
         target = Path(os.path.abspath(path))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        response = self._driver.run(
+        _flow.check_output(self._config, source, name)
+        _mkdir_private(target.parent)
+        opened = self._driver.run(
             _flow.open_output_flow(self._config, source, name, _flow.options_of(timeout, max_retries))
         )
+        response = opened.response
 
-        # A fresh random name opened with "xb" never reuses or follows a file or link that is already there
+        # A fresh random name created exclusively, for the owner only, never reuses or follows what is already there
         partial = _partial_of(target)
         created = False
         failure: Optional[httpx.RequestError] = None
         try:
-            with open(partial, "xb") as handle:
+            meter = _flow.DownloadMeter(self._config, opened)
+            with _open_private(partial) as handle:
                 created = True
                 try:
                     for chunk in response.iter_bytes():
-                        handle.write(chunk)
+                        handle.write(meter.count(chunk))
                 except httpx.RequestError as caught:
                     failure = caught
+                else:
+                    meter.finish()
             if failure is None:
                 os.replace(partial, target)
         except BaseException:
@@ -753,9 +847,10 @@ class Parserkit:
         timeout: float = DEFAULT_TIMEOUT_S,
         max_retries: int = DEFAULT_MAX_RETRIES,
         file_hosts: Optional[Sequence[str]] = None,
+        max_download_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
         http_client: Optional[httpx.Client] = None,
     ) -> None:
-        self._config = _config(api_key, base_url, timeout, max_retries, file_hosts)
+        self._config = _config(api_key, base_url, timeout, max_retries, file_hosts, max_download_bytes)
         self._owns_http = http_client is None
         self._http = http_client if http_client is not None else httpx.Client(follow_redirects=False)
         driver = _Driver(self._config, self._http)
@@ -804,7 +899,8 @@ class Parserkit:
         """Parses one document: a file (path, bytes or binary file object), a file_url or an upload_id.
 
         Files over 25 MB go through an upload link first. With wait (the default) it returns the finished job and
-        raises JobFailedError when the job fails; with wait=False it returns the job as it stands.
+        raises JobFailedError when the job fails; with wait=False it returns the job as it stands, sends ?wait=0
+        and ignores wait_s.
         """
         fields = _parse_fields(
             preset,
@@ -879,7 +975,7 @@ class AsyncJobs:
         """Jobs, newest first. Use async for to get every job; it fetches pages as you go."""
         options = _flow.options_of(timeout, max_retries)
         query = _list_query(limit, status=status, source=source)
-        return AsyncPaginator(lambda at: self._driver.run(_paged(self._config, "/v1/jobs", query, options, at)), cursor)
+        return AsyncPaginator(lambda at: self._driver.run(_job_page(self._config, query, options, at)), cursor)
 
     async def wait(
         self,
@@ -897,6 +993,17 @@ class AsyncJobs:
             self._config, _job_id(job), None, deadline, _flow.clamp_wait(wait_s, _flow.MAX_WAIT_S), options
         )
         return await self._driver.run(flow)
+
+    async def load_data(self, job: Job, *, timeout: Optional[float] = None, max_retries: Optional[int] = None) -> Job:
+        """Returns the job with its data: as it is when it came inline, else fetched from data_url (data_omitted)."""
+        if job.get("data_omitted") is not True:
+            return job
+        options = _flow.options_of(timeout, max_retries)
+        current, opened = await self._driver.run(_flow.open_data_flow(self._config, job, options))
+        if opened is None:
+            return current
+        request_id = self._config.request_id(opened.response.headers)
+        return _flow.with_data(current, await _aread_all(self._config, opened), request_id)
 
 
 class AsyncUploads:
@@ -1235,21 +1342,12 @@ class AsyncFiles:
         *,
         timeout: Optional[float] = None,
         max_retries: Optional[int] = None,
-    ) -> bytes:
-        """Fetches an output as bytes: pass an output, or a job and the output name. Expired links are refreshed once."""
-        response = await self._driver.run(
+    ) -> bytearray:
+        """Fetches an output into a bytearray: pass an output, or a job and the output name. Expired links are refreshed once."""
+        opened = await self._driver.run(
             _flow.open_output_flow(self._config, source, name, _flow.options_of(timeout, max_retries))
         )
-        failure: Optional[httpx.RequestError] = None
-        try:
-            try:
-                return await response.aread()
-            except httpx.RequestError as caught:
-                failure = caught
-        finally:
-            await response.aclose()
-        assert failure is not None
-        raise _flow.network_error(self._config, failure, str(response.request.url))
+        return await _aread_all(self._config, opened)
 
     async def download_to(
         self,
@@ -1262,23 +1360,28 @@ class AsyncFiles:
     ) -> Path:
         """Streams an output to a file. It lands under its final name only once complete."""
         target = Path(os.path.abspath(path))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        response = await self._driver.run(
+        _flow.check_output(self._config, source, name)
+        _mkdir_private(target.parent)
+        opened = await self._driver.run(
             _flow.open_output_flow(self._config, source, name, _flow.options_of(timeout, max_retries))
         )
+        response = opened.response
 
-        # A fresh random name opened with "xb" never reuses or follows a file or link that is already there
+        # A fresh random name created exclusively, for the owner only, never reuses or follows what is already there
         partial = _partial_of(target)
         created = False
         failure: Optional[httpx.RequestError] = None
         try:
-            with open(partial, "xb") as handle:
+            meter = _flow.DownloadMeter(self._config, opened)
+            with _open_private(partial) as handle:
                 created = True
                 try:
                     async for chunk in response.aiter_bytes():
-                        handle.write(chunk)
+                        handle.write(meter.count(chunk))
                 except httpx.RequestError as caught:
                     failure = caught
+                else:
+                    meter.finish()
             if failure is None:
                 os.replace(partial, target)
         except BaseException:
@@ -1312,9 +1415,10 @@ class AsyncParserkit:
         timeout: float = DEFAULT_TIMEOUT_S,
         max_retries: int = DEFAULT_MAX_RETRIES,
         file_hosts: Optional[Sequence[str]] = None,
+        max_download_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
         http_client: Optional[httpx.AsyncClient] = None,
     ) -> None:
-        self._config = _config(api_key, base_url, timeout, max_retries, file_hosts)
+        self._config = _config(api_key, base_url, timeout, max_retries, file_hosts, max_download_bytes)
         self._owns_http = http_client is None
         self._http = http_client if http_client is not None else httpx.AsyncClient(follow_redirects=False)
         driver = _AsyncDriver(self._config, self._http)
@@ -1363,7 +1467,8 @@ class AsyncParserkit:
         """Parses one document: a file (path, bytes or binary file object), a file_url or an upload_id.
 
         Files over 25 MB go through an upload link first. With wait (the default) it returns the finished job and
-        raises JobFailedError when the job fails; with wait=False it returns the job as it stands.
+        raises JobFailedError when the job fails; with wait=False it returns the job as it stands, sends ?wait=0
+        and ignores wait_s.
         """
         fields = _parse_fields(
             preset,

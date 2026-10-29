@@ -30,6 +30,8 @@ CheckKind = Literal[
     "us_ein",
     "barcode",
     "schema",
+    "sign",
+    "debit_credit",
 ]
 CheckStatus = Literal["pass", "fail", "skipped"]
 BarcodePayload = Literal["epc_qr", "swiss_qr", "zatca_tlv", "pdf417", "ean_upc", "other"]
@@ -181,18 +183,27 @@ class JobDocument(TypedDict):
     repaired_fields: int
     data: Optional[Dict[str, Any]]
     #: Keyed by data path, like "grand_total" or "line_items[3].total".
-    provenance: Dict[str, FieldProvenance]
-    verification: Verification
+    provenance: Optional[Dict[str, FieldProvenance]]
+    verification: Optional[Verification]
     duplicate: Optional[DocumentDuplicate]
 
 
-class Job(JobSummary):
-    """A job. data and verification are set only when it succeeded with exactly one document; see documents."""
-
+class _Job(JobSummary):
     data: Optional[Dict[str, Any]]
     verification: Optional[Verification]
     documents: List[JobDocument]
     warnings: List[JobWarning]
+
+
+class Job(_Job, total=False):
+    """A job. data and verification are set only when it succeeded with exactly one document; see documents."""
+
+    #: True when the data is too big to send inline: data, verification and every document's data,
+    #: provenance and verification are None, and jobs.load_data(job) fetches them from data_url.
+    data_omitted: bool
+    #: A signed link to the omitted data, re-signed on every jobs.get; None when nothing is omitted.
+    data_url: Optional[str]
+    data_url_expires_at: Optional[str]
 
 
 JsonSchemaType = Literal["object", "array", "string", "number", "integer", "boolean", "null"]
@@ -298,8 +309,7 @@ class Upload(TypedDict):
 class UploadedFile(TypedDict):
     upload_id: str
     bytes: int
-    #: None when the answer to the PUT was lost and a retry found the link already used.
-    sha256: Optional[str]
+    sha256: str
 
 
 class Schema(TypedDict):

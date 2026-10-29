@@ -6,6 +6,7 @@ and Sleep effects, and returns its result.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import mimetypes
@@ -26,6 +27,7 @@ from typing import (
     Iterator,
     List,
     Literal,
+    Mapping,
     Optional,
     Tuple,
     TypeVar,
@@ -43,7 +45,9 @@ from ._errors import (
     RequestTimeoutError,
     WaitTimeoutError,
     error_from_response,
+    parse_count,
     parse_retry_after,
+    request_id_of,
 )
 from ._types import FileInput, Job, JobOutput, JobSummary, Upload, UploadedFile
 
@@ -53,20 +57,33 @@ MULTIPART_MAX_BYTES = 25_000_000
 """Files up to this many bytes go straight into POST /v1/parse; bigger ones go through POST /v1/uploads."""
 
 MAX_RESPONSE_BYTES = 10_000_000
-"""The most the SDK reads of a JSON answer."""
+"""The most the SDK reads of a JSON answer, except one that carries a job."""
+
+MAX_JOB_RESPONSE_BYTES = 72_000_000
+"""The most the SDK reads of an answer that carries a job, whose inline data can run to 64 MB."""
+
+MAX_RETRIES = 10
+"""The most retries a client or a single call may ask for."""
 
 MAX_WAIT_S = 60
 MAX_RETRY_AFTER_S = 60
 MAX_CAUSE_CHARS = 500
 POLL_GAP_S = 2.0
 EXPIRY_MARGIN_S = 30.0
+MAX_SAFE_INTEGER = 2**53 - 1
 CHUNK_BYTES = 1 << 20
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 RetryPolicy = Literal["transient", "refusal"]
 """transient: retry 408, 429, 5xx (not 501) and network failures. refusal: retry only 429, for calls the API cannot deduplicate."""
 
-_URL_QUERY = re.compile(r"(https?://[^\s?#\"'<>]+)[?#][^\s\"'<>]*", re.IGNORECASE)
+# Everything after the scheme is optional, so a match never backtracks past one authority and stays linear
+_URL_PARTS = re.compile(r"(https?:(?:\\?/){2})([^\s/\\?#\"'<>]*@)?([^\s?#\"'<>]*)([?#][^\s\"'<>]*)?", re.IGNORECASE)
+
+
+def _redact_url(match: re.Match[str]) -> str:
+    scheme, userinfo, rest, query = match.groups()
+    return f"{scheme}{'' if userinfo is None else '[redacted]@'}{rest}{'' if query is None else '?[redacted]'}"
 
 
 class _Omit:
@@ -90,10 +107,25 @@ class Config:
     user_agent: str
     file_hosts: FrozenSet[str]
     local: bool
+    max_download_bytes: int
     api_key: str = field(repr=False)
 
     def redact(self, text: str) -> str:
-        return _URL_QUERY.sub(r"\1?[redacted]", text.replace(self.api_key, "[redacted]"))
+        return _URL_PARTS.sub(_redact_url, text.replace(self.api_key, "[redacted]"))
+
+    def request_id(self, headers: Mapping[str, str], body: object = None) -> Optional[str]:
+        """The answer's request id, redacted like any other text it carries."""
+        found = request_id_of(headers, body)
+        return None if found is None else self.redact(found)
+
+    def redact_json(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return self.redact(value)
+        if isinstance(value, list):
+            return [self.redact_json(item) for item in value]
+        if isinstance(value, dict):
+            return {self.redact(str(key)): self.redact_json(item) for key, item in value.items()}
+        return value
 
 
 @dataclass(frozen=True)
@@ -109,8 +141,8 @@ def check_timeout(value: object, name: str = "timeout") -> float:
 
 
 def check_retries(value: object, name: str = "max_retries") -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{name} must be a whole number, 0 or more")
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_RETRIES:
+        raise ValueError(f"{name} must be a whole number from 0 to {MAX_RETRIES}")
     return value
 
 
@@ -145,12 +177,19 @@ class Payload:
     content_type: Optional[str]
     data: Optional[bytes] = None
     path: Optional[Path] = None
+    sent: List[str] = field(default_factory=list, compare=False)
+    """The sha256 of each complete pass over the file, taken while it streamed."""
 
     def read(self) -> bytes:
         if self.data is not None:
             return self.data
         assert self.path is not None
         return self.path.read_bytes()
+
+    def sha256(self) -> str:
+        if self.data is None and self.sent:
+            return self.sent[-1]
+        return hashlib.sha256(self.read()).hexdigest()
 
     def content(self, asynchronous: bool) -> Union[bytes, Iterator[bytes], AsyncIterator[bytes]]:
         if self.data is not None:
@@ -160,17 +199,20 @@ class Payload:
     def _chunks(self) -> Iterator[bytes]:
         assert self.path is not None
         left = self.size
+        digest = hashlib.sha256()
         with self.path.open("rb") as handle:
             while left > 0:
                 chunk = handle.read(min(CHUNK_BYTES, left))
                 if not chunk:
                     break
                 left -= len(chunk)
+                digest.update(chunk)
                 yield chunk
 
             # The upload link was made for the size we measured, so a file that changed since cannot go out
             if left or handle.read(1):
                 raise OSError(f"{self.path.name} changed size while it was being sent")
+        self.sent.append(digest.hexdigest())
 
     async def _achunks(self) -> AsyncIterator[bytes]:
         for chunk in self._chunks():
@@ -222,9 +264,10 @@ class Call:
     stream: bool = False
     done_on_retry: Tuple[int, ...] = ()
     """Statuses that mean success when an earlier attempt failed in any way."""
-    done_after_lost_reply: Tuple[int, ...] = ()
-    """Statuses that mean success when the previous attempt got no answer at all."""
+    retry_codes: Tuple[str, ...] = ()
+    """Error codes retried with backoff on top of the retry policy."""
     options: Options = field(default_factory=Options)
+    max_bytes: int = MAX_RESPONSE_BYTES
 
 
 @dataclass(frozen=True)
@@ -249,21 +292,25 @@ class Received:
     complete: bool = True
     response: Optional[httpx.Response] = None
     """Set, unread, for a successful streamed call; whoever takes it closes it."""
+    bad_length: bool = False
 
 
 class BodyReader:
-    """Collects a response body and stops at MAX_RESPONSE_BYTES, so a hostile or broken answer cannot exhaust memory."""
+    """Collects a response body and stops at its cap, so a hostile or broken answer cannot exhaust memory."""
 
-    def __init__(self, response: httpx.Response) -> None:
+    def __init__(self, response: httpx.Response, limit: int) -> None:
+        self.limit = limit
         self.status = response.status_code
         self.headers = response.headers
         self.chunks: List[bytes] = []
         self.size = 0
-        declared = response.headers.get("content-length", "").strip()
-        self.complete = not (declared.isdigit() and int(declared) > MAX_RESPONSE_BYTES)
+        declared = response.headers.get("content-length")
+        length = None if declared is None else parse_count(declared.strip())
+        self.bad_length = declared is not None and length is None
+        self.complete = not self.bad_length and (length is None or length <= limit)
 
     def feed(self, chunk: bytes) -> bool:
-        if self.size + len(chunk) > MAX_RESPONSE_BYTES:
+        if self.size + len(chunk) > self.limit:
             self.complete = False
             return False
         self.chunks.append(chunk)
@@ -271,7 +318,7 @@ class BodyReader:
         return True
 
     def received(self) -> Received:
-        return Received(self.status, self.headers, b"".join(self.chunks), self.complete)
+        return Received(self.status, self.headers, b"".join(self.chunks), self.complete, bad_length=self.bad_length)
 
 
 @dataclass(frozen=True)
@@ -280,6 +327,7 @@ class Reply:
     headers: httpx.Headers
     body: Any
     response: Optional[httpx.Response] = None
+    request_id: Optional[str] = None
 
 
 def build_request(config: Config, call: Call, asynchronous: bool) -> httpx.Request:
@@ -288,6 +336,8 @@ def build_request(config: Config, call: Call, asynchronous: bool) -> httpx.Reque
         headers["Authorization"] = f"Bearer {config.api_key}"
     if call.idempotency_key is not None:
         headers["Idempotency-Key"] = call.idempotency_key
+    if call.stream:
+        headers["Accept-Encoding"] = "identity"
 
     base = config.timeout if call.options.timeout is None else call.options.timeout
     extensions = {"timeout": httpx.Timeout(base, read=base + call.extra_timeout).as_dict()}
@@ -315,7 +365,7 @@ def _parse_json(text: str) -> Any:
         return None
     try:
         return json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return _NOT_JSON
 
 
@@ -367,7 +417,7 @@ def check_link(config: Config, link: str) -> None:
 
     try:
         url = httpx.URL(link)
-    except httpx.InvalidURL:
+    except (httpx.InvalidURL, TypeError):
         raise refuse("is not a valid URL") from None
     plain_loopback = url.scheme == "http" and config.local and url.host in LOOPBACK_HOSTS
     if url.scheme != "https" and not plain_loopback:
@@ -407,12 +457,10 @@ def request_flow(config: Config, call: Call) -> Flow[Reply]:
     if not call.auth:
         check_link(config, call.url)
     max_retries = config.max_retries if call.options.max_retries is None else call.options.max_retries
-    lost_reply = False
     attempt = 0
     while True:
         attempt += 1
         can_retry = attempt <= max_retries
-        after_lost_reply = lost_reply
         failure: Optional[httpx.RequestError] = None
         result: object = None
         try:
@@ -424,13 +472,12 @@ def request_flow(config: Config, call: Call) -> Flow[Reply]:
         if failure is not None:
             if not can_retry or call.retry != "transient":
                 raise network_error(config, failure, call.url)
-            lost_reply = True
             yield Sleep(_backoff(attempt))
             continue
         if not isinstance(result, Received):
             raise TypeError("a Send effect must be answered with a Received")
-        lost_reply = False
         status = result.status
+        request_id = config.request_id(result.headers)
 
         # Redirects are never followed: the key must not travel, and a signed link must not leave the file host
         if 300 <= status < 400:
@@ -438,31 +485,49 @@ def request_flow(config: Config, call: Call) -> Flow[Reply]:
                 "INVALID_RESPONSE",
                 f"{_host_of(call.url)} answered with a redirect, which the SDK does not follow",
                 status=status,
+                request_id=request_id,
             )
         if result.response is not None:
-            return Reply(status, result.headers, None, result.response)
+            return Reply(status, result.headers, None, result.response, request_id)
+        if result.bad_length:
+            raise ParserkitError(
+                "INVALID_RESPONSE",
+                f"{_host_of(call.url)} answered with a malformed Content-Length",
+                status=status,
+                request_id=request_id,
+            )
 
         # The API never echoes the key, but nothing it answers should carry it into an error or a log
-        text = result.content.decode("utf-8", errors="replace")
-        if call.auth:
-            text = text.replace(config.api_key, "[redacted]")
+        text = result.content.decode("utf-8", errors="replace").replace(config.api_key, "[redacted]")
         body = _parse_json(text) if result.complete else _NOT_JSON
-        done = attempt > 1 and (
-            status in call.done_on_retry or (after_lost_reply and status in call.done_after_lost_reply)
-        )
+        done = attempt > 1 and status in call.done_on_retry
         if 200 <= status < 300 or done:
             if not result.complete:
                 raise ParserkitError(
-                    "INVALID_RESPONSE", f"the API answered with more than {MAX_RESPONSE_BYTES} bytes", status=status
+                    "INVALID_RESPONSE",
+                    f"the API answered with more than {call.max_bytes} bytes",
+                    status=status,
+                    request_id=request_id,
                 )
             if body is _NOT_JSON:
-                raise ParserkitError("INVALID_RESPONSE", "the API answered with a body that is not JSON", status=status)
-            return Reply(status, result.headers, body)
+                raise ParserkitError(
+                    "INVALID_RESPONSE",
+                    "the API answered with a body that is not JSON",
+                    status=status,
+                    request_id=request_id,
+                )
+            return Reply(status, result.headers, body, request_id=request_id)
         if is_job_answer(body):
-            return Reply(status, result.headers, body)
+            return Reply(status, result.headers, body, request_id=config.request_id(result.headers, body))
 
-        error = error_from_response(status, result.headers, None if body is _NOT_JSON else body, text)
-        if not can_retry or not _retryable(status, call.retry):
+        # An error quoting a signed link or any other URL keeps its path but loses the query
+        try:
+            quoted = None if body is _NOT_JSON else config.redact_json(body)
+        except RecursionError:
+            quoted = None
+        request_id = config.request_id(result.headers, quoted)
+        error = error_from_response(status, result.headers, quoted, config.redact(text), request_id)
+        if not can_retry or not (_retryable(status, call.retry) or error.code in call.retry_codes):
             raise error
         delay = _retry_delay(error.retry_after, attempt)
         if delay is None:
@@ -509,16 +574,27 @@ def page_flow(
     )
     body = reply.body
     if not isinstance(body, dict) or not isinstance(body.get("items"), list):
-        raise ParserkitError("INVALID_RESPONSE", "the API answered without a list of items")
+        raise ParserkitError(
+            "INVALID_RESPONSE", "the API answered without a list of items", request_id=reply.request_id
+        )
     cursor = body.get("next_cursor")
     return body["items"], cursor if isinstance(cursor, str) else None
 
 
-def job_of(body: object) -> Job:
+def clean_job(config: Config, job: Any) -> Any:
+    """A failed job's message can quote signed links, so it is redacted on every job returned."""
+    error = job.get("error") if isinstance(job, dict) else None
+    if not isinstance(error, dict) or not isinstance(error.get("message"), str):
+        return job
+    return {**job, "error": {**error, "message": config.redact(error["message"])}}
+
+
+def job_of(config: Config, reply: Reply) -> Job:
+    body = reply.body
     job = body.get("job") if isinstance(body, dict) and isinstance(body.get("job"), dict) else body
     if not isinstance(job, dict) or not isinstance(job.get("id"), str) or not isinstance(job.get("status"), str):
-        raise ParserkitError("INVALID_RESPONSE", "the API answered without a job")
-    return cast(Job, job)
+        raise ParserkitError("INVALID_RESPONSE", "the API answered without a job", request_id=reply.request_id)
+    return cast(Job, clean_job(config, job))
 
 
 def _terminal(job: JobSummary) -> bool:
@@ -526,6 +602,11 @@ def _terminal(job: JobSummary) -> bool:
 
 
 def get_job_flow(config: Config, job_id: str, wait_s: int, options: Options) -> Flow[Job]:
+    reply = yield from _poll_flow(config, job_id, wait_s, options)
+    return job_of(config, reply)
+
+
+def _poll_flow(config: Config, job_id: str, wait_s: int, options: Options) -> Flow[Reply]:
     call = Call(
         "GET",
         url(config, f"/v1/jobs/{segment(job_id)}", {"wait": wait_s if wait_s > 0 else None}),
@@ -533,9 +614,9 @@ def get_job_flow(config: Config, job_id: str, wait_s: int, options: Options) -> 
         retry="transient",
         extra_timeout=float(wait_s),
         options=options,
+        max_bytes=MAX_JOB_RESPONSE_BYTES,
     )
-    reply = yield from request_flow(config, call)
-    return job_of(reply.body)
+    return (yield from request_flow(config, call))
 
 
 def wait_flow(
@@ -550,6 +631,7 @@ def wait_flow(
     started = now()
     job = start
     gap = first_gap
+    request_id: Optional[str] = None
     while job is None or not _terminal(job):
         if gap > 0:
             yield Sleep(min(gap, max(0.0, deadline - now())))
@@ -559,18 +641,19 @@ def wait_flow(
 
         # Each poll holds open on the API side; a quick answer still leaves a short gap before the next one
         polled = now()
-        job = yield from get_job_flow(config, job_id, max(0, min(wait_s, int(remaining))), options)
+        reply = yield from _poll_flow(config, job_id, max(0, min(wait_s, int(remaining))), options)
+        job, request_id = job_of(config, reply), reply.request_id
         gap = POLL_GAP_S - (now() - polled)
 
     if job["status"] == "failed":
-        raise JobFailedError(job)
+        raise JobFailedError(job, request_id=request_id)
     return job
 
 
 def settle_flow(config: Config, reply: Reply, wait: bool, deadline: float, wait_s: int, options: Options) -> Flow[Job]:
-    job = job_of(reply.body)
+    job = job_of(config, reply)
     if job["status"] == "failed":
-        raise JobFailedError(job, reply.status if reply.status >= 400 else None)
+        raise JobFailedError(job, reply.status if reply.status >= 400 else None, reply.request_id)
     if not wait or job["status"] == "succeeded":
         return job
     retry_after = min(parse_retry_after(reply.headers.get("retry-after")) or 0, MAX_WAIT_S)
@@ -600,10 +683,28 @@ def create_upload_flow(
             options=options,
         ),
     )
-    return cast(Upload, reply.body)
+    return _upload_of(reply.body, reply.request_id)
+
+
+def is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_SAFE_INTEGER
+
+
+def _upload_of(upload: object, request_id: Optional[str] = None) -> Upload:
+    if (
+        not isinstance(upload, dict)
+        or not isinstance(upload.get("upload_id"), str)
+        or not isinstance(upload.get("url"), str)
+        or not is_count(upload.get("max_bytes"))
+    ):
+        raise ParserkitError(
+            "INVALID_RESPONSE", "the upload link lacks a valid upload_id, url or max_bytes", request_id=request_id
+        )
+    return cast(Upload, upload)
 
 
 def send_upload_flow(config: Config, upload: Upload, payload: Payload, options: Options) -> Flow[UploadedFile]:
+    upload = _upload_of(upload)
     method = upload.get("method")
     if method != "PUT":
         raise ParserkitError("INVALID_RESPONSE", f"the upload link expects {method}, not PUT")
@@ -612,19 +713,32 @@ def send_upload_flow(config: Config, upload: Upload, payload: Payload, options: 
             "FILE_TOO_LARGE", f"the file is {payload.size} bytes; this upload link takes at most {upload['max_bytes']}"
         )
 
-    # The link works once, so a 409 right after an attempt that got no answer means that attempt landed
+    # CONFLICT means another PUT to this link is still in flight, so we back off and try again
     call = Call(
         "PUT",
         upload["url"],
         auth=False,
         retry="transient",
         payload=payload,
-        done_after_lost_reply=(409,),
+        retry_codes=("CONFLICT",),
         options=options,
     )
-    reply = yield from request_flow(config, call)
-    if reply.status == 409:
-        return {"upload_id": upload["upload_id"], "bytes": payload.size, "sha256": None}
+    try:
+        reply = yield from request_flow(config, call)
+    except ParserkitError as error:
+        if error.code != "UPLOAD_ALREADY_RECEIVED":
+            raise
+
+        # The link already took a file: ours only when its sha256 matches what we sent
+        sent = payload.sha256()
+        received = error.details.get("sha256")
+        if not isinstance(received, str) or received.lower() != sent:
+            raise
+        return {"upload_id": upload["upload_id"], "bytes": payload.size, "sha256": sent}
+    if not isinstance(reply.body, dict) or not isinstance(reply.body.get("upload_id"), str):
+        raise ParserkitError(
+            "INVALID_RESPONSE", "the file host answered the upload without an upload_id", request_id=reply.request_id
+        )
     return cast(UploadedFile, reply.body)
 
 
@@ -703,6 +817,7 @@ def parse_flow(config: Config, request: ParseRequest) -> Flow[Job]:
         idempotency_key=key,
         extra_timeout=float(request.wait_s),
         options=request.options,
+        max_bytes=MAX_JOB_RESPONSE_BYTES,
     )
     attach(call, prepared, request.fields, True)
     reply = yield from request_flow(config, call)
@@ -725,32 +840,218 @@ def from_sample_flow(config: Config, request: ParseRequest, hint: Optional[str])
         idempotency_key=key,
         extra_timeout=float(request.wait_s),
         options=request.options,
+        max_bytes=MAX_JOB_RESPONSE_BYTES,
     )
     attach(call, prepared, {} if multipart or hint is None else {"hint": hint}, False)
     reply = yield from request_flow(config, call)
     return (yield from settle_flow(config, reply, request.wait, deadline, request.wait_s, request.options))
 
 
+def _is_output(output: object) -> bool:
+    return isinstance(output, dict) and isinstance(output.get("name"), str) and isinstance(output.get("url"), str)
+
+
 def output_of(job: JobSummary, name: str) -> JobOutput:
-    for output in job["outputs"]:
+    outputs: object = job.get("outputs")
+    if not isinstance(outputs, list) or not all(_is_output(output) for output in outputs):
+        raise ParserkitError("INVALID_RESPONSE", f"job {job.get('id')} has a malformed outputs list")
+    for output in outputs:
         if output["name"] == name:
-            return output
-    names = ", ".join(output["name"] for output in job["outputs"]) or "no outputs"
-    raise ParserkitError("NOT_FOUND", f"job {job['id']} has no {name} (it has {names})")
+            return cast(JobOutput, output)
+    names = ", ".join(output["name"] for output in outputs) or "no outputs"
+    raise ParserkitError("NOT_FOUND", f"job {job.get('id')} has no {name} (it has {names})")
 
 
-def _expires_soon(output: JobOutput) -> bool:
+def _expires_soon(expires_at: object, margin: float = EXPIRY_MARGIN_S) -> bool:
     try:
-        expires = datetime.fromisoformat(output["expires_at"].replace("Z", "+00:00"))
-    except (KeyError, ValueError, AttributeError):
+        expires = datetime.fromisoformat(cast(str, expires_at).replace("Z", "+00:00"))
+    except (ValueError, AttributeError, TypeError):
         return False
     if expires.tzinfo is None:
         expires = expires.replace(tzinfo=timezone.utc)
-    return (expires - datetime.now(timezone.utc)).total_seconds() < EXPIRY_MARGIN_S
+    return (expires - datetime.now(timezone.utc)).total_seconds() < margin
 
 
 def _file_call(link: str, options: Options) -> Call:
     return Call("GET", link, auth=False, retry="transient", stream=True, options=options)
+
+
+@dataclass(frozen=True)
+class Opened:
+    response: httpx.Response
+    """Unread; whoever takes it closes it."""
+    expected: Optional[int]
+    """The size the output lists, or None when it lists none."""
+
+
+def size_of(config: Config, output: JobOutput) -> Optional[int]:
+    """The size an output lists, checked before any request; None when it lists none."""
+    size: object = output.get("bytes")
+    if size is None:
+        return None
+    if not is_count(size):
+        raise ParserkitError("INVALID_RESPONSE", "the output lists a size that is not a whole number of bytes")
+    count = cast(int, size)
+
+    # The cap is the caller's, so a size the server lists can never raise it
+    if count > config.max_download_bytes:
+        raise ParserkitError(
+            "FILE_TOO_LARGE",
+            f"the output is {count} bytes, over max_download_bytes ({config.max_download_bytes}); "
+            "raise max_download_bytes to download it",
+            details={"bytes": count, "max_download_bytes": config.max_download_bytes},
+        )
+    return count
+
+
+def _output_from(source: Union[JobSummary, JobOutput], name: Optional[str]) -> JobOutput:
+    if "outputs" not in source:
+        if not _is_output(source):
+            raise ParserkitError("INVALID_RESPONSE", "the output lacks a name or a url")
+        return source
+    if name is None:
+        raise TypeError('pass the output name, like "output.json"')
+    return output_of(cast(JobSummary, source), name)
+
+
+def check_output(config: Config, source: Union[JobSummary, JobOutput], name: Optional[str]) -> None:
+    """Checks an output's link and size without any request."""
+    output = _output_from(source, name)
+    check_link(config, output["url"])
+    size_of(config, output)
+
+
+def _fetch_output(config: Config, output: JobOutput, options: Options) -> Flow[Opened]:
+    expected = size_of(config, output)
+    reply = yield from request_flow(config, _file_call(output["url"], options))
+    assert reply.response is not None
+    return Opened(reply.response, expected)
+
+
+class DownloadMeter:
+    """Holds a download to exactly the size its output lists, or to max_download_bytes when it lists none."""
+
+    def __init__(self, config: Config, opened: Opened) -> None:
+        self.expected = opened.expected
+        self.limit = config.max_download_bytes if opened.expected is None else opened.expected
+        self.size = 0
+        headers = opened.response.headers
+        self.request_id = config.request_id(headers)
+        declared = headers.get("content-length")
+        if declared is None:
+            return
+        length = parse_count(declared.strip())
+        if length is None:
+            raise self.refuse("the file host answered with a malformed Content-Length")
+
+        # A coded body is counted after decoding, so its Content-Length says nothing about the size
+        if headers.get("content-encoding", "").strip().lower() not in ("", "identity"):
+            return
+        if self.expected is not None and length != self.expected:
+            raise self.refuse(f"the file host announced {length} bytes for an output of {self.expected}")
+        if length > self.limit:
+            raise self.refuse(f"the file host announced {length} bytes, over {self.limit}")
+
+    def refuse(self, why: str) -> ParserkitError:
+        return ParserkitError("INVALID_RESPONSE", why, request_id=self.request_id)
+
+    def count(self, chunk: bytes) -> bytes:
+        self.size += len(chunk)
+        if self.size > self.limit:
+            raise self.refuse(f"the download ran past {self.limit} bytes")
+        return chunk
+
+    def buffer(self) -> bytearray:
+        """Room for the whole download when its size is known, so every byte is copied once."""
+        return bytearray(self.expected or 0)
+
+    def fill(self, buffer: bytearray, chunk: bytes) -> None:
+        start = self.size
+        self.count(chunk)
+        if self.expected is None:
+            buffer.extend(chunk)
+        else:
+            buffer[start : self.size] = chunk
+
+    def finish(self) -> None:
+        if self.expected is not None and self.size != self.expected:
+            raise self.refuse(f"the download ended after {self.size} of {self.expected} bytes")
+
+
+def _document_indexes(job: Job) -> List[int]:
+    documents: object = job.get("documents")
+    if not isinstance(documents, list) or not all(
+        isinstance(document, dict) and is_count(document.get("index")) for document in documents
+    ):
+        raise ParserkitError("INVALID_RESPONSE", f"job {job.get('id')} has a malformed documents list")
+    indexes = [document["index"] for document in documents]
+    if len(set(indexes)) != len(indexes):
+        raise ParserkitError("INVALID_RESPONSE", f"job {job.get('id')} lists a document twice")
+    return indexes
+
+
+def open_data_flow(config: Config, job: Job, options: Options) -> Flow[Tuple[Job, Optional[Opened]]]:
+    """Opens the data_url of a job whose data was omitted, refreshing the job through jobs.get once if it expired.
+
+    Nothing is opened when the refreshed job came back with its data inline.
+    """
+    job_id = job.get("id")
+    if not isinstance(job_id, str):
+        raise ParserkitError("INVALID_RESPONSE", "the job has no id")
+    _document_indexes(job)
+    current = job
+    for margin in (EXPIRY_MARGIN_S, 0.0):
+        link = current.get("data_url")
+        if not isinstance(link, str):
+            raise ParserkitError("DATA_UNAVAILABLE", f"job {job_id} omits its data and has no data_url")
+        if not _expires_soon(current.get("data_url_expires_at"), margin):
+            try:
+                reply = yield from request_flow(config, _file_call(link, options))
+            except ParserkitError as error:
+                if error.status != 403:
+                    raise
+            else:
+                assert reply.response is not None
+                return current, Opened(reply.response, None)
+        if margin:
+            current = yield from get_job_flow(config, job_id, 0, options)
+            if current.get("data_omitted") is not True:
+                return current, None
+    raise ParserkitError("DATA_UNAVAILABLE", f"the data_url of job {job_id} is still expired after a refresh")
+
+
+def with_data(job: Job, raw: Union[bytes, bytearray], request_id: Optional[str]) -> Job:
+    """The job as if its data had come inline, from the documents its data_url holds."""
+
+    def refuse(code: str, why: str) -> ParserkitError:
+        return ParserkitError(code, f"the data of job {job['id']} {why}", request_id=request_id)
+
+    try:
+        loaded = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise refuse("INVALID_RESPONSE", "is not valid JSON") from None
+    documents = loaded.get("documents") if isinstance(loaded, dict) else None
+    if not isinstance(documents, list) or not all(isinstance(document, dict) for document in documents):
+        raise refuse("INVALID_RESPONSE", "lacks a documents list")
+
+    # Every document of the job, each once, or the data belongs to something else
+    wanted = _document_indexes(job)
+    found = [document.get("index") for document in documents]
+    if not all(is_count(index) for index in found) or sorted(found) != sorted(wanted):
+        raise refuse("DATA_UNAVAILABLE", "does not hold the job's documents")
+    by_index = dict(zip(found, documents))
+    ordered = [by_index[index] for index in wanted]
+    single = ordered[0] if len(ordered) == 1 else None
+    loaded_job = {
+        **job,
+        "documents": ordered,
+        "data": None if single is None else single.get("data"),
+        "verification": None if single is None else single.get("verification"),
+        "data_omitted": False,
+        "data_url": None,
+        "data_url_expires_at": None,
+    }
+    return cast(Job, loaded_job)
 
 
 def open_output_flow(
@@ -758,25 +1059,24 @@ def open_output_flow(
     source: Union[JobSummary, JobOutput],
     name: Optional[str],
     options: Options,
-) -> Flow[httpx.Response]:
+) -> Flow[Opened]:
+    check_output(config, source, name)
+    output = _output_from(source, name)
     if "outputs" not in source:
-        reply = yield from request_flow(config, _file_call(source["url"], options))
-        assert reply.response is not None
-        return reply.response
-    if name is None:
-        raise TypeError('pass the output name, like "output.json"')
+        return (yield from _fetch_output(config, output, options))
 
-    # An expired link is refreshed through jobs.get once
+    # A link is refreshed through jobs.get once: before use when it expires, else when the file host rejects it
     job = cast(JobSummary, source)
-    output = output_of(job, name)
-    if _expires_soon(output):
-        output = output_of((yield from get_job_flow(config, job["id"], 0, options)), name)
+    output_name = output["name"]
+    if not isinstance(job.get("id"), str):
+        raise ParserkitError("INVALID_RESPONSE", "the job has no id")
+    expired = _expires_soon(output.get("expires_at"))
+    if expired:
+        output = output_of((yield from get_job_flow(config, job["id"], 0, options)), output_name)
     try:
-        reply = yield from request_flow(config, _file_call(output["url"], options))
+        return (yield from _fetch_output(config, output, options))
     except ParserkitError as error:
-        if error.status != 403:
+        if error.status != 403 or expired:
             raise
-        fresh = yield from get_job_flow(config, job["id"], 0, options)
-        reply = yield from request_flow(config, _file_call(output_of(fresh, name)["url"], options))
-    assert reply.response is not None
-    return reply.response
+    output = output_of((yield from get_job_flow(config, job["id"], 0, options)), output_name)
+    return (yield from _fetch_output(config, output, options))
