@@ -863,6 +863,13 @@ def _output_from(source: Union[JobSummary, JobOutput], name: Optional[str]) -> J
     return output_of(cast(JobSummary, source), name)
 
 
+def check_output(config: Config, source: Union[JobSummary, JobOutput], name: Optional[str]) -> None:
+    """Checks an output's link and size without any request."""
+    output = _output_from(source, name)
+    check_link(config, output["url"])
+    size_of(config, output)
+
+
 def _fetch_output(config: Config, output: JobOutput, options: Options) -> Flow[Opened]:
     expected = size_of(config, output)
     reply = yield from request_flow(config, _file_call(output["url"], options))

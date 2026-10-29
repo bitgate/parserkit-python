@@ -830,6 +830,61 @@ def test_never_reuses_or_follows_an_existing_part_file(tmp_path: Path, monkeypat
     assert sorted(os.listdir(tmp_path)) == [".again.csv.fixed.part", "invoice.csv", "invoice.csv.part", "victim.txt"]
 
 
+@pytest.mark.parametrize(
+    ("source", "code"),
+    [
+        (output(url="https://evil.example/f/out.json?sig=s"), "INVALID_RESPONSE"),
+        (output(bytes=10**9), "FILE_TOO_LARGE"),
+    ],
+)
+def test_checks_the_link_and_size_before_making_directories(tmp_path: Path, source: Any, code: str) -> None:
+    mock = Mock()
+    with pytest.raises(ParserkitError) as info:
+        mock.client().files.download_to(source, tmp_path / "new" / "out.json")
+    assert info.value.code == code
+    assert mock.calls == []
+    assert os.listdir(tmp_path) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_makes_missing_directories_for_the_owner_only(tmp_path: Path) -> None:
+    os.chmod(tmp_path, 0o755)
+    mock = Mock(httpx.Response(200, content=b"1234567"))
+    previous = os.umask(0)
+    try:
+        mock.client().files.download_to(output(), tmp_path / "a" / "b" / "out.json")
+    finally:
+        os.umask(previous)
+    modes = [stat.S_IMODE(os.stat(level).st_mode) for level in (tmp_path, tmp_path / "a", tmp_path / "a" / "b")]
+    assert modes == [0o755, 0o700, 0o700]
+
+
+def test_refuses_a_directory_path_that_is_a_file(tmp_path: Path) -> None:
+    (tmp_path / "taken").write_text("")
+    mock = Mock(httpx.Response(200, content=b"1234567"))
+    with pytest.raises(OSError):
+        mock.client().files.download_to(output(), tmp_path / "taken" / "out.json")
+    assert mock.calls == []
+
+
+def test_closes_and_removes_a_partial_file_it_cannot_wrap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    given: List[int] = []
+
+    def broken(fd: int, *args: Any, **kwargs: Any) -> Any:
+        given.append(fd)
+        raise OSError("fdopen failed")
+
+    mock = Mock(httpx.Response(200, content=b"1234567"))
+    client = mock.client()
+    monkeypatch.setattr(os, "fdopen", broken)
+    with pytest.raises(OSError, match="fdopen failed"):
+        client.files.download_to(output(), tmp_path / "out.json")
+    monkeypatch.undo()
+    with pytest.raises(OSError):
+        os.fstat(given[0])
+    assert os.listdir(tmp_path) == []
+
+
 def test_cleans_up_a_failed_download(tmp_path: Path) -> None:
     def broken() -> Iterator[bytes]:
         yield b"partial"

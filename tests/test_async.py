@@ -125,6 +125,21 @@ def test_saves_downloads_for_the_owner_only(tmp_path: Path) -> None:
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_checks_the_output_then_makes_directories_for_the_owner_only(tmp_path: Path) -> None:
+    mock = Mock(httpx.Response(200, content=b"{}"))
+    client = mock.async_client()
+    with pytest.raises(ParserkitError):
+        run(client.files.download_to(output(url="https://evil.example/f?sig=s"), tmp_path / "new" / "out.json"))
+    assert os.listdir(tmp_path) == []
+    previous = os.umask(0)
+    try:
+        run(client.files.download_to(output(bytes=2), tmp_path / "a" / "b" / "out.json"))
+    finally:
+        os.umask(previous)
+    assert [stat.S_IMODE(os.stat(level).st_mode) for level in (tmp_path / "a", tmp_path / "a" / "b")] == [0o700, 0o700]
+
+
 def test_cleans_up_a_failed_download(tmp_path: Path) -> None:
     def broken() -> Iterator[bytes]:
         yield b"partial"

@@ -325,7 +325,26 @@ async def _aread_all(config: Config, opened: _flow.Opened) -> bytearray:
 
 def _open_private(path: Path) -> BinaryIO:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-    return os.fdopen(fd, "wb")
+    try:
+        return os.fdopen(fd, "wb")
+    except BaseException:
+        os.close(fd)
+        path.unlink(missing_ok=True)
+        raise
+
+
+def _mkdir_private(directory: Path) -> None:
+    """Creates each missing level of the directory for the owner only."""
+    missing: List[Path] = []
+    while not directory.is_dir() and directory.parent != directory:
+        missing.append(directory)
+        directory = directory.parent
+    for level in reversed(missing):
+        try:
+            os.mkdir(level, 0o700)
+        except FileExistsError:
+            if not level.is_dir():
+                raise
 
 
 class Jobs:
@@ -752,7 +771,8 @@ class Files:
     ) -> Path:
         """Streams an output to a file. It lands under its final name only once complete."""
         target = Path(os.path.abspath(path))
-        target.parent.mkdir(parents=True, exist_ok=True)
+        _flow.check_output(self._config, source, name)
+        _mkdir_private(target.parent)
         opened = self._driver.run(
             _flow.open_output_flow(self._config, source, name, _flow.options_of(timeout, max_retries))
         )
@@ -1333,7 +1353,8 @@ class AsyncFiles:
     ) -> Path:
         """Streams an output to a file. It lands under its final name only once complete."""
         target = Path(os.path.abspath(path))
-        target.parent.mkdir(parents=True, exist_ok=True)
+        _flow.check_output(self._config, source, name)
+        _mkdir_private(target.parent)
         opened = await self._driver.run(
             _flow.open_output_flow(self._config, source, name, _flow.options_of(timeout, max_retries))
         )
