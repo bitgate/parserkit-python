@@ -30,6 +30,8 @@ CheckKind = Literal[
     "us_ein",
     "barcode",
     "schema",
+    "sign",
+    "debit_credit",
 ]
 CheckStatus = Literal["pass", "fail", "skipped"]
 BarcodePayload = Literal["epc_qr", "swiss_qr", "zatca_tlv", "pdf417", "ean_upc", "other"]

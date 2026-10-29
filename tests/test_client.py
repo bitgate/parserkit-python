@@ -10,7 +10,7 @@ import stat
 import time
 import tracemalloc
 from pathlib import Path
-from typing import Any, Callable, Iterator, List, Optional, Tuple, cast
+from typing import Any, Callable, Iterator, List, Optional, Tuple, cast, get_args
 
 import httpx
 import pytest
@@ -20,6 +20,7 @@ from parserkit import (
     MAX_JOB_RESPONSE_BYTES,
     MAX_PAGES,
     MAX_RESPONSE_BYTES,
+    CheckKind,
     JobFailedError,
     NetworkError,
     Paginator,
@@ -1167,6 +1168,31 @@ def test_redacts_the_message_of_every_failed_job_returned() -> None:
     assert info.value.job["error"] == {"code": "FETCH_FAILED", "message": redacted}
     assert "secret-signature" not in info.value.message
     assert failed["error"]["message"] == f"cannot fetch {SIGNED}"
+
+
+def test_knows_the_sign_and_debit_credit_checks() -> None:
+    kinds: List[CheckKind] = ["sign", "debit_credit"]
+    assert set(kinds) <= set(get_args(CheckKind))
+
+
+def test_passes_through_values_it_does_not_know_yet() -> None:
+    check: Any = {"kind": "brand_new_check", "path": "total", "fields": [], "status": "pass", "message": ""}
+    check.update(expected=None, actual=None, difference=None, page=None)
+    document = {
+        "index": 0,
+        "source": "carrier_pigeon",
+        "provenance": {"total": {"origin": "telepathy", "checks": ["brand_new_field_check"], "confidence": 1}},
+        "verification": {"status": "verified", "checks": [check]},
+    }
+    unknown = job(
+        documents=[document],
+        warnings=[{"code": "BRAND_NEW_WARNING", "message": "new", "document": 0, "page": None}],
+        verification={"status": "verified", "checks": [check]},
+    )
+    mock = Mock(json_response(unknown), json_response(unknown))
+    client = mock.client()
+    assert client.jobs.get("job_0123456789abcdef") == unknown
+    assert client.jobs.wait("job_0123456789abcdef") == unknown
 
 
 def test_redacts_long_answers_in_linear_time() -> None:
