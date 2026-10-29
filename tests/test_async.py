@@ -108,7 +108,7 @@ def test_sends_a_stable_key_with_a_sample() -> None:
 
 def test_downloads_to_a_path(tmp_path: Path) -> None:
     mock = Mock(httpx.Response(200, content=b"{}"))
-    target = run(mock.async_client().files.download_to(output(), tmp_path / "out.json"))
+    target = run(mock.async_client().files.download_to(output(bytes=2), tmp_path / "out.json"))
     assert target.read_bytes() == b"{}"
     assert os.listdir(tmp_path) == ["out.json"]
 
@@ -126,6 +126,29 @@ def test_cleans_up_a_failed_download(tmp_path: Path) -> None:
     mock = Mock(httpx.Response(200, stream=Broken()))
     with pytest.raises(NetworkError):
         run(mock.async_client().files.download_to(output(), tmp_path / "out.json"))
+    assert os.listdir(tmp_path) == []
+
+
+class Chunks(httpx.AsyncByteStream):
+    def __init__(self, *chunks: bytes) -> None:
+        self.chunks = chunks
+
+    async def __aiter__(self) -> Any:
+        for chunk in self.chunks:
+            yield chunk
+
+
+@pytest.mark.parametrize(("chunks", "why"), [((b"1234", b"5678"), "ran past 7 bytes"), ((b"12",), "after 2 of 7")])
+def test_holds_a_download_to_its_size(tmp_path: Path, chunks: Any, why: str) -> None:
+    mock = Mock(httpx.Response(200, stream=Chunks(*chunks)), httpx.Response(200, stream=Chunks(*chunks)))
+    client = mock.async_client()
+    with pytest.raises(ParserkitError) as fetched:
+        run(client.files.download(output()))
+    assert fetched.value.code == "INVALID_RESPONSE"
+    assert why in fetched.value.message
+    with pytest.raises(ParserkitError) as saved:
+        run(client.files.download_to(output(), tmp_path / "out.json"))
+    assert why in saved.value.message
     assert os.listdir(tmp_path) == []
 
 

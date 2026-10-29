@@ -49,6 +49,7 @@ DEFAULT_BASE_URL = "https://api.parserkit.com"
 DEFAULT_TIMEOUT_S = 60.0
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_WAIT_TIMEOUT_S = 900.0
+DEFAULT_MAX_DOWNLOAD_BYTES = 200_000_000
 
 FileSource = Union[JobSummary, JobOutput]
 StrPath = Union[str, "os.PathLike[str]"]
@@ -111,6 +112,7 @@ def _config(
     timeout: float,
     max_retries: int,
     file_hosts: Optional[Sequence[str]],
+    max_download_bytes: int,
 ) -> Config:
     key = os.environ.get("PARSERKIT_API_KEY") if api_key is None else api_key
     if not isinstance(key, str) or not key.strip():
@@ -119,6 +121,8 @@ def _config(
     if isinstance(file_hosts, str):
         raise TypeError("file_hosts must be a list of hosts, not one string")
     hosts = default_file_hosts(base) if file_hosts is None else tuple(file_hosts)
+    if not _flow.is_count(max_download_bytes) or max_download_bytes == 0:
+        raise ValueError("max_download_bytes must be a whole number of bytes, more than 0")
     return Config(
         base_url=base,
         timeout=_flow.check_timeout(timeout),
@@ -126,6 +130,7 @@ def _config(
         user_agent=f"parserkit-python/{VERSION}",
         file_hosts=frozenset(value.strip().lower() for value in hosts),
         local=local,
+        max_download_bytes=max_download_bytes,
         api_key=key.strip(),
     )
 
@@ -672,18 +677,24 @@ class Files:
         max_retries: Optional[int] = None,
     ) -> bytes:
         """Fetches an output as bytes: pass an output, or a job and the output name. Expired links are refreshed once."""
-        response = self._driver.run(
+        opened = self._driver.run(
             _flow.open_output_flow(self._config, source, name, _flow.options_of(timeout, max_retries))
         )
+        response = opened.response
         failure: Optional[httpx.RequestError] = None
         try:
+            meter = _flow.DownloadMeter(self._config, opened)
+            chunks: List[bytes] = []
             try:
-                return response.read()
+                for chunk in response.iter_bytes():
+                    chunks.append(meter.count(chunk))
             except httpx.RequestError as caught:
                 failure = caught
+            else:
+                meter.finish()
+                return b"".join(chunks)
         finally:
             response.close()
-        assert failure is not None
         raise _flow.network_error(self._config, failure, str(response.request.url))
 
     def download_to(
@@ -698,22 +709,26 @@ class Files:
         """Streams an output to a file. It lands under its final name only once complete."""
         target = Path(os.path.abspath(path))
         target.parent.mkdir(parents=True, exist_ok=True)
-        response = self._driver.run(
+        opened = self._driver.run(
             _flow.open_output_flow(self._config, source, name, _flow.options_of(timeout, max_retries))
         )
+        response = opened.response
 
         # A fresh random name opened with "xb" never reuses or follows a file or link that is already there
         partial = _partial_of(target)
         created = False
         failure: Optional[httpx.RequestError] = None
         try:
+            meter = _flow.DownloadMeter(self._config, opened)
             with open(partial, "xb") as handle:
                 created = True
                 try:
                     for chunk in response.iter_bytes():
-                        handle.write(chunk)
+                        handle.write(meter.count(chunk))
                 except httpx.RequestError as caught:
                     failure = caught
+                else:
+                    meter.finish()
             if failure is None:
                 os.replace(partial, target)
         except BaseException:
@@ -761,9 +776,10 @@ class Parserkit:
         timeout: float = DEFAULT_TIMEOUT_S,
         max_retries: int = DEFAULT_MAX_RETRIES,
         file_hosts: Optional[Sequence[str]] = None,
+        max_download_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
         http_client: Optional[httpx.Client] = None,
     ) -> None:
-        self._config = _config(api_key, base_url, timeout, max_retries, file_hosts)
+        self._config = _config(api_key, base_url, timeout, max_retries, file_hosts, max_download_bytes)
         self._owns_http = http_client is None
         self._http = http_client if http_client is not None else httpx.Client(follow_redirects=False)
         driver = _Driver(self._config, self._http)
@@ -1246,18 +1262,24 @@ class AsyncFiles:
         max_retries: Optional[int] = None,
     ) -> bytes:
         """Fetches an output as bytes: pass an output, or a job and the output name. Expired links are refreshed once."""
-        response = await self._driver.run(
+        opened = await self._driver.run(
             _flow.open_output_flow(self._config, source, name, _flow.options_of(timeout, max_retries))
         )
+        response = opened.response
         failure: Optional[httpx.RequestError] = None
         try:
+            meter = _flow.DownloadMeter(self._config, opened)
+            chunks: List[bytes] = []
             try:
-                return await response.aread()
+                async for chunk in response.aiter_bytes():
+                    chunks.append(meter.count(chunk))
             except httpx.RequestError as caught:
                 failure = caught
+            else:
+                meter.finish()
+                return b"".join(chunks)
         finally:
             await response.aclose()
-        assert failure is not None
         raise _flow.network_error(self._config, failure, str(response.request.url))
 
     async def download_to(
@@ -1272,22 +1294,26 @@ class AsyncFiles:
         """Streams an output to a file. It lands under its final name only once complete."""
         target = Path(os.path.abspath(path))
         target.parent.mkdir(parents=True, exist_ok=True)
-        response = await self._driver.run(
+        opened = await self._driver.run(
             _flow.open_output_flow(self._config, source, name, _flow.options_of(timeout, max_retries))
         )
+        response = opened.response
 
         # A fresh random name opened with "xb" never reuses or follows a file or link that is already there
         partial = _partial_of(target)
         created = False
         failure: Optional[httpx.RequestError] = None
         try:
+            meter = _flow.DownloadMeter(self._config, opened)
             with open(partial, "xb") as handle:
                 created = True
                 try:
                     async for chunk in response.aiter_bytes():
-                        handle.write(chunk)
+                        handle.write(meter.count(chunk))
                 except httpx.RequestError as caught:
                     failure = caught
+                else:
+                    meter.finish()
             if failure is None:
                 os.replace(partial, target)
         except BaseException:
@@ -1321,9 +1347,10 @@ class AsyncParserkit:
         timeout: float = DEFAULT_TIMEOUT_S,
         max_retries: int = DEFAULT_MAX_RETRIES,
         file_hosts: Optional[Sequence[str]] = None,
+        max_download_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
         http_client: Optional[httpx.AsyncClient] = None,
     ) -> None:
-        self._config = _config(api_key, base_url, timeout, max_retries, file_hosts)
+        self._config = _config(api_key, base_url, timeout, max_retries, file_hosts, max_download_bytes)
         self._owns_http = http_client is None
         self._http = http_client if http_client is not None else httpx.AsyncClient(follow_redirects=False)
         driver = _AsyncDriver(self._config, self._http)

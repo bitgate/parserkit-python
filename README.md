@@ -152,6 +152,8 @@ client.files.download_to(job, "exports/xero.csv", name="xero.csv")
 
 `download_to` writes to a temporary file next to the target and renames it when complete. An expired link is refreshed through `jobs.get` once.
 
+A download must be exactly the size its output lists (`bytes`): a longer or shorter body raises `INVALID_RESPONSE`, and `download_to` removes the temporary file. An output that lists no size is capped at `max_download_bytes` (200 MB by default).
+
 ## Async
 
 `AsyncParserkit` has the same methods; await them, and use `async for` on lists.
@@ -279,7 +281,8 @@ client = Parserkit(
     api_key="pkit_live_...",  # defaults to PARSERKIT_API_KEY
     base_url="https://api.parserkit.com",  # https, or http on localhost
     timeout=60.0,  # seconds per attempt; long polls and file transfers get more
-    max_retries=3,
+    max_retries=3,  # at most 10
+    max_download_bytes=200_000_000,  # cap for an output that lists no size
     file_hosts=["files.parserkit.com", "api.parserkit.com"],  # hosts signed links may use; default_file_hosts(base_url)
     http_client=httpx.Client(proxy="http://proxy.internal:3128"),  # your own client, for proxies or custom TLS
 )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import math
@@ -104,6 +105,10 @@ def test_allows_plain_http_on_loopback() -> None:
         {"max_retries": 1.5},
         {"max_retries": True},
         {"max_retries": 11},
+        {"max_download_bytes": 0},
+        {"max_download_bytes": -1},
+        {"max_download_bytes": 1.5},
+        {"max_download_bytes": True},
     ],
 )
 def test_validates_timeout_and_retries(options: Any) -> None:
@@ -528,9 +533,9 @@ def test_refuses_signed_links_off_the_file_host(link: str, why: str) -> None:
 
 def test_allows_the_api_host_and_a_file_hosts_override() -> None:
     mock = Mock(httpx.Response(200, content=b"a"), httpx.Response(200, content=b"b"))
-    assert mock.client().files.download(output(url="https://api.parserkit.com/f/x?sig=s")) == b"a"
+    assert mock.client().files.download(output(url="https://api.parserkit.com/f/x?sig=s", bytes=1)) == b"a"
     custom = mock.client(file_hosts=["cdn.example.com"])
-    assert custom.files.download(output(url="https://cdn.example.com/f/x?sig=s")) == b"b"
+    assert custom.files.download(output(url="https://cdn.example.com/f/x?sig=s", bytes=1)) == b"b"
 
 
 def test_derives_the_file_hosts_from_the_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -541,7 +546,7 @@ def test_derives_the_file_hosts_from_the_base_url(monkeypatch: pytest.MonkeyPatc
     # The constructor asks it, so changing it changes which hosts a client trusts
     monkeypatch.setattr(_client, "default_file_hosts", lambda base_url: ("cdn.example.com",))
     mock = Mock(httpx.Response(200, content=b"a"))
-    assert mock.client().files.download(output(url="https://cdn.example.com/f/x?sig=s")) == b"a"
+    assert mock.client().files.download(output(url="https://cdn.example.com/f/x?sig=s", bytes=1)) == b"a"
     with pytest.raises(ParserkitError):
         mock.client().files.download(output(url="https://files.parserkit.com/f/x?sig=s"))
 
@@ -549,7 +554,7 @@ def test_derives_the_file_hosts_from_the_base_url(monkeypatch: pytest.MonkeyPatc
 def test_allows_plain_http_links_only_to_a_local_api() -> None:
     mock = Mock(httpx.Response(200, content=b"a"))
     local = mock.client(base_url="http://localhost:8787")
-    assert local.files.download(output(url="http://localhost:8787/f/x?sig=s")) == b"a"
+    assert local.files.download(output(url="http://localhost:8787/f/x?sig=s", bytes=1)) == b"a"
     with pytest.raises(ParserkitError):
         local.files.download(output(url="http://files.localhost:8787/f/x?sig=s"))
 
@@ -570,8 +575,8 @@ def test_downloads_without_the_api_key() -> None:
 
 
 def test_refreshes_a_rejected_link_once() -> None:
-    stale = job(outputs=[output(url="https://files.parserkit.com/f/old?sig=old")])
-    fresh = job(outputs=[output(url="https://files.parserkit.com/f/new?sig=new")])
+    stale = job(outputs=[output(url="https://files.parserkit.com/f/old?sig=old", bytes=2)])
+    fresh = job(outputs=[output(url="https://files.parserkit.com/f/new?sig=new", bytes=2)])
     mock = Mock(
         api_error(403, "FORBIDDEN", "this link is not valid or has expired"),
         json_response(fresh),
@@ -589,10 +594,97 @@ def test_refreshes_an_expired_link_before_using_it() -> None:
     stale = job(
         outputs=[output(url="https://files.parserkit.com/f/old?sig=old", expires_at="2001-01-01T00:00:00.000Z")]
     )
-    fresh = job(outputs=[output(url="https://files.parserkit.com/f/new?sig=new")])
+    fresh = job(outputs=[output(url="https://files.parserkit.com/f/new?sig=new", bytes=2)])
     mock = Mock(json_response(fresh), httpx.Response(200, content=b"ok"))
     mock.client().files.download(stale, "output.json")
     assert [call.url for call in mock.calls][1] == "https://files.parserkit.com/f/new?sig=new"
+
+
+def test_downloads_exactly_the_size_an_output_lists() -> None:
+    mock = Mock(httpx.Response(200, content=iter([b"a,b\n", b"1,2\n"])))
+    assert mock.client().files.download(output(bytes=8)) == b"a,b\n1,2\n"
+    assert mock.calls[0].headers["accept-encoding"] == "identity"
+
+
+@pytest.mark.parametrize(
+    ("answer", "why"),
+    [
+        (httpx.Response(200, content=iter([b"1234", b"5678"])), "ran past 7 bytes"),
+        (httpx.Response(200, content=iter([b"12"])), "after 2 of 7"),
+        (httpx.Response(200, content=b"12345678"), "announced 8 bytes for an output of 7"),
+        (httpx.Response(200, content=b"123456"), "announced 6 bytes for an output of 7"),
+        (httpx.Response(200, content=b"1234567", headers={"content-length": "7 "}), None),
+        (httpx.Response(200, content=b"1234567", headers={"content-length": "x7"}), "malformed Content-Length"),
+    ],
+)
+def test_holds_a_download_to_the_size_its_output_lists(answer: httpx.Response, why: Optional[str]) -> None:
+    client = Mock(answer).client()
+    if why is None:
+        assert client.files.download(output()) == b"1234567"
+        return
+    with pytest.raises(ParserkitError) as info:
+        client.files.download(output())
+    assert info.value.code == "INVALID_RESPONSE"
+    assert why in info.value.message
+
+
+def test_stops_reading_a_download_past_its_size() -> None:
+    pulled = 0
+
+    def endless() -> Iterator[bytes]:
+        nonlocal pulled
+        while pulled < 1_000:
+            pulled += 1
+            yield b" " * 1_000
+
+    mock = Mock(httpx.Response(200, content=endless()))
+    with pytest.raises(ParserkitError):
+        mock.client().files.download(output(bytes=10_000))
+    assert pulled == 11
+
+
+def test_counts_a_coded_download_after_decoding() -> None:
+    packed = gzip.compress(b"a,b\n" * 100)
+    mock = Mock(httpx.Response(200, content=packed, headers={"content-encoding": "gzip"}))
+    assert mock.client().files.download(output(bytes=400)) == b"a,b\n" * 100
+
+    bomb = gzip.compress(b"0" * 100_000)
+    mock = Mock(httpx.Response(200, content=bomb, headers={"content-encoding": "gzip"}))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().files.download(output(bytes=len(bomb)))
+    assert "ran past" in info.value.message
+
+
+def test_caps_an_output_without_a_size_at_max_download_bytes() -> None:
+    unsized = {key: value for key, value in output().items() if key != "bytes"}
+    mock = Mock(
+        httpx.Response(200, content=iter([b"12345"])),
+        httpx.Response(200, content=iter([b"123", b"456"])),
+        httpx.Response(200, content=b"123456"),
+    )
+    client = mock.client(max_download_bytes=5)
+    assert client.files.download(cast(Any, unsized)) == b"12345"
+    for why in ("ran past 5 bytes", "announced 6 bytes, over 5"):
+        with pytest.raises(ParserkitError) as info:
+            client.files.download(cast(Any, unsized))
+        assert why in info.value.message
+
+
+@pytest.mark.parametrize("size", ["7", -1, True, 7.0])
+def test_refuses_an_output_with_a_malformed_size(size: Any) -> None:
+    mock = Mock(httpx.Response(200, content=b"1234567"))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().files.download(output(bytes=size))
+    assert info.value.code == "INVALID_RESPONSE"
+
+
+@pytest.mark.parametrize("body", [iter([b"1234", b"5678"]), iter([b"12"]), b"12345678"])
+def test_removes_the_partial_file_of_a_download_off_its_size(tmp_path: Path, body: Any) -> None:
+    mock = Mock(httpx.Response(200, content=body))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().files.download_to(output(), tmp_path / "out.json")
+    assert info.value.code == "INVALID_RESPONSE"
+    assert os.listdir(tmp_path) == []
 
 
 def test_names_the_outputs_a_job_has() -> None:
@@ -605,7 +697,7 @@ def test_names_the_outputs_a_job_has() -> None:
 def test_downloads_to_a_path_atomically(tmp_path: Path) -> None:
     mock = Mock(httpx.Response(200, content=b"a,b\n1,2\n"))
     target = mock.client().files.download_to(
-        job(outputs=[output(name="output.csv")]), tmp_path / "out" / "invoice.csv", name="output.csv"
+        job(outputs=[output(name="output.csv", bytes=8)]), tmp_path / "out" / "invoice.csv", name="output.csv"
     )
     assert target.read_bytes() == b"a,b\n1,2\n"
     assert os.listdir(tmp_path / "out") == ["invoice.csv"]
@@ -617,14 +709,14 @@ def test_never_reuses_or_follows_an_existing_part_file(tmp_path: Path, monkeypat
     (tmp_path / "invoice.csv.part").symlink_to(victim)
     mock = Mock(httpx.Response(200, content=b"a,b\n"), httpx.Response(200, content=b"c,d\n"))
     client = mock.client()
-    client.files.download_to(output(), tmp_path / "invoice.csv")
+    client.files.download_to(output(bytes=4), tmp_path / "invoice.csv")
     assert victim.read_text() == "keep me"
 
     # A collision on the random name fails instead of writing through the link
     monkeypatch.setattr("parserkit._client.secrets.token_hex", lambda size: "fixed")
     (tmp_path / ".again.csv.fixed.part").symlink_to(victim)
     with pytest.raises(FileExistsError):
-        client.files.download_to(output(), tmp_path / "again.csv")
+        client.files.download_to(output(bytes=4), tmp_path / "again.csv")
     assert victim.read_text() == "keep me"
     assert (tmp_path / ".again.csv.fixed.part").is_symlink()
     assert sorted(os.listdir(tmp_path)) == [".again.csv.fixed.part", "invoice.csv", "invoice.csv.part", "victim.txt"]

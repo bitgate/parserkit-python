@@ -97,6 +97,7 @@ class Config:
     user_agent: str
     file_hosts: FrozenSet[str]
     local: bool
+    max_download_bytes: int
     api_key: str = field(repr=False)
 
     def redact(self, text: str) -> str:
@@ -300,6 +301,8 @@ def build_request(config: Config, call: Call, asynchronous: bool) -> httpx.Reque
         headers["Authorization"] = f"Bearer {config.api_key}"
     if call.idempotency_key is not None:
         headers["Idempotency-Key"] = call.idempotency_key
+    if call.stream:
+        headers["Accept-Encoding"] = "identity"
 
     base = config.timeout if call.options.timeout is None else call.options.timeout
     extensions = {"timeout": httpx.Timeout(base, read=base + call.extra_timeout).as_dict()}
@@ -797,18 +800,70 @@ def _file_call(link: str, options: Options) -> Call:
     return Call("GET", link, auth=False, retry="transient", stream=True, options=options)
 
 
+@dataclass(frozen=True)
+class Opened:
+    response: httpx.Response
+    """Unread; whoever takes it closes it."""
+    expected: Optional[int]
+    """The size the output lists, or None when it lists none."""
+
+
+def _opened(reply: Reply, output: JobOutput) -> Opened:
+    assert reply.response is not None
+    size = output.get("bytes")
+    if size is not None and not is_count(size):
+        reply.response.close()
+        raise ParserkitError("INVALID_RESPONSE", "the output lists a size that is not a whole number of bytes")
+    return Opened(reply.response, size)
+
+
+class DownloadMeter:
+    """Holds a download to exactly the size its output lists, or to max_download_bytes when it lists none."""
+
+    def __init__(self, config: Config, opened: Opened) -> None:
+        self.expected = opened.expected
+        self.limit = config.max_download_bytes if opened.expected is None else opened.expected
+        self.size = 0
+        headers = opened.response.headers
+        declared = headers.get("content-length")
+        if declared is None:
+            return
+        length = parse_count(declared.strip())
+        if length is None:
+            raise ParserkitError("INVALID_RESPONSE", "the file host answered with a malformed Content-Length")
+
+        # A coded body is counted after decoding, so its Content-Length says nothing about the size
+        if headers.get("content-encoding", "").strip().lower() not in ("", "identity"):
+            return
+        if self.expected is not None and length != self.expected:
+            raise ParserkitError(
+                "INVALID_RESPONSE", f"the file host announced {length} bytes for an output of {self.expected}"
+            )
+        if length > self.limit:
+            raise ParserkitError("INVALID_RESPONSE", f"the file host announced {length} bytes, over {self.limit}")
+
+    def count(self, chunk: bytes) -> bytes:
+        self.size += len(chunk)
+        if self.size > self.limit:
+            raise ParserkitError("INVALID_RESPONSE", f"the download ran past {self.limit} bytes")
+        return chunk
+
+    def finish(self) -> None:
+        if self.expected is not None and self.size != self.expected:
+            raise ParserkitError("INVALID_RESPONSE", f"the download ended after {self.size} of {self.expected} bytes")
+
+
 def open_output_flow(
     config: Config,
     source: Union[JobSummary, JobOutput],
     name: Optional[str],
     options: Options,
-) -> Flow[httpx.Response]:
+) -> Flow[Opened]:
     if "outputs" not in source:
         if not _is_output(source):
             raise ParserkitError("INVALID_RESPONSE", "the output lacks a name or a url")
         reply = yield from request_flow(config, _file_call(source["url"], options))
-        assert reply.response is not None
-        return reply.response
+        return _opened(reply, source)
     if name is None:
         raise TypeError('pass the output name, like "output.json"')
 
@@ -824,7 +879,6 @@ def open_output_flow(
     except ParserkitError as error:
         if error.status != 403:
             raise
-        fresh = yield from get_job_flow(config, job["id"], 0, options)
-        reply = yield from request_flow(config, _file_call(output_of(fresh, name)["url"], options))
-    assert reply.response is not None
-    return reply.response
+        output = output_of((yield from get_job_flow(config, job["id"], 0, options)), name)
+        reply = yield from request_flow(config, _file_call(output["url"], options))
+    return _opened(reply, output)
