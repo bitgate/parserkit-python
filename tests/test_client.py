@@ -1,0 +1,608 @@
+from __future__ import annotations
+
+import logging
+import math
+import os
+import re
+from pathlib import Path
+from typing import Any, Callable, Iterator, List, Optional, Tuple
+
+import httpx
+import pytest
+from conftest import API_KEY, Clock, Mock, api_error, job, json_response, output
+
+from parserkit import (
+    MAX_PAGES,
+    MAX_RESPONSE_BYTES,
+    JobFailedError,
+    NetworkError,
+    Paginator,
+    Parserkit,
+    ParserkitError,
+    WaitTimeoutError,
+    _flow,
+)
+
+KEY_PATTERN = re.compile(r"^[\x21-\x7e]{1,255}$")
+UPLOAD: Any = {
+    "upload_id": "upl_0123456789abcdef",
+    "method": "PUT",
+    "url": "https://files.parserkit.com/u/upl_0123456789abcdef?max=5&exp=1&sig=s",
+    "max_bytes": 5,
+    "expires_at": "2026-10-29T02:00:00.000Z",
+}
+
+
+def test_needs_an_api_key() -> None:
+    with pytest.raises(ParserkitError) as info:
+        Parserkit(http_client=httpx.Client())
+    assert info.value.code == "MISSING_API_KEY"
+
+
+def test_reads_the_key_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PARSERKIT_API_KEY", API_KEY)
+    mock = Mock(json_response(job()))
+    Parserkit(http_client=httpx.Client(transport=httpx.MockTransport(mock.handler))).jobs.get("job_x")
+    assert mock.calls[0].headers["authorization"] == f"Bearer {API_KEY}"
+
+
+def test_keeps_the_key_out_of_reprs() -> None:
+    client = Mock().client()
+    assert API_KEY not in repr(client)
+    assert API_KEY not in repr(client._config)
+    assert API_KEY not in repr(vars(client))
+
+
+def test_redacts_the_key_from_errors() -> None:
+    mock = Mock(api_error(400, "INVALID_REQUEST", f"bad key {API_KEY}"))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().jobs.get("job_x")
+    assert API_KEY not in str(info.value)
+    assert "[redacted]" in info.value.message
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://api.parserkit.com",
+        "https://user:pass@api.parserkit.com",
+        "https://api.parserkit.com/?region=eu",
+        "https://api.parserkit.com/#top",
+        "api.parserkit.com",
+        "ftp://api.parserkit.com",
+    ],
+)
+def test_refuses_unsafe_base_urls(base_url: str) -> None:
+    with pytest.raises(ValueError):
+        Mock().client(base_url=base_url)
+
+
+def test_allows_plain_http_on_loopback() -> None:
+    mock = Mock(json_response(job()), json_response(job()), json_response(job()))
+    mock.client(base_url="http://localhost:8787/").jobs.get("job_x")
+    mock.client(base_url="http://127.0.0.1:8787").jobs.get("job_x")
+    mock.client(base_url="http://[::1]:8787").jobs.get("job_x")
+    assert [call.url for call in mock.calls] == [
+        "http://localhost:8787/v1/jobs/job_x",
+        "http://127.0.0.1:8787/v1/jobs/job_x",
+        "http://[::1]:8787/v1/jobs/job_x",
+    ]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"timeout": 0},
+        {"timeout": math.nan},
+        {"timeout": -1},
+        {"max_retries": -1},
+        {"max_retries": 1.5},
+        {"max_retries": True},
+    ],
+)
+def test_validates_timeout_and_retries(options: Any) -> None:
+    with pytest.raises(ValueError):
+        Mock().client(**options)
+
+
+def test_parses_a_file_as_multipart_with_the_file_last() -> None:
+    mock = Mock(json_response(job()))
+    result = mock.client().parse(
+        b"%PDF-1.7", file_name="invoice.pdf", preset="invoice", vault=False, metadata={"ref": "A-1"}
+    )
+    assert result["verification"] is not None
+    assert result["verification"]["status"] == "verified"
+
+    call = mock.calls[0]
+    assert call.method == "POST"
+    assert call.url == "https://api.parserkit.com/v1/parse?wait=60"
+    assert call.headers["authorization"] == f"Bearer {API_KEY}"
+    assert call.headers["content-type"].startswith("multipart/form-data")
+    assert KEY_PATTERN.match(call.headers["idempotency-key"])
+    body = call.body
+    assert b'name="vault"\r\n\r\nfalse' in body
+    assert b'name="metadata"\r\n\r\n{"ref": "A-1"}' in body
+    assert body.index(b'name="file_name"') < body.index(b'name="file"; filename="invoice.pdf"')
+    assert body.index(b'name="preset"') < body.index(b'name="file"; filename=')
+
+
+def test_sends_urls_and_uploads_as_json() -> None:
+    mock = Mock(json_response(job()), json_response(job()))
+    client = mock.client()
+    client.parse(file_url="https://example.com/r.jpg", file_name="r.jpg", preset="receipt")
+    client.parse(upload_id="upl_0123456789abcdef", schema_id="sch_0123456789abcdef")
+    assert mock.calls[0].json() == {"file_url": "https://example.com/r.jpg", "file_name": "r.jpg", "preset": "receipt"}
+    assert mock.calls[1].json() == {"upload_id": "upl_0123456789abcdef", "schema_id": "sch_0123456789abcdef"}
+    assert mock.calls[0].headers["content-type"] == "application/json"
+
+
+def test_checks_the_source_and_target() -> None:
+    client = Mock().client()
+    with pytest.raises(TypeError):
+        client.parse(preset="invoice")
+    with pytest.raises(TypeError):
+        client.parse(b"x", file_url="https://example.com/a.pdf", preset="invoice")
+    with pytest.raises(TypeError):
+        client.parse(b"x")
+    with pytest.raises(TypeError):
+        client.parse(b"x", preset="invoice", schema_id="sch_1")
+    with pytest.raises(TypeError):
+        client.parse(b"x", preset="invoice", field_rules=[{"field": "total", "transform": "iso_currency"}])
+
+
+def test_reuses_one_idempotency_key_across_retries(clock: Clock) -> None:
+    mock = Mock(api_error(503, "CONTAINER_UNAVAILABLE", "busy"), httpx.ConnectError("refused"), json_response(job()))
+    mock.client().parse(file_url="https://example.com/a.pdf", preset="invoice")
+    keys = {call.headers["idempotency-key"] for call in mock.calls}
+    assert len(mock.calls) == 3
+    assert len(keys) == 1
+    assert len(clock.sleeps) == 2
+
+
+def test_uses_the_callers_idempotency_key() -> None:
+    mock = Mock(json_response(job()))
+    mock.client().parse(file_url="https://example.com/a.pdf", preset="invoice", idempotency_key="order-77")
+    assert mock.calls[0].headers["idempotency-key"] == "order-77"
+
+
+def test_polls_a_running_job_after_its_retry_after(clock: Clock) -> None:
+    running = job(status="running", data=None, verification=None, outputs=[])
+    mock = Mock(json_response(running, 202, {"retry-after": "2", "location": "x"}), json_response(job()))
+    result = mock.client().parse(file_url="https://example.com/a.pdf", preset="invoice")
+    assert result["status"] == "succeeded"
+    assert mock.calls[1].method == "GET"
+    assert mock.calls[1].url == "https://api.parserkit.com/v1/jobs/job_0123456789abcdef?wait=60"
+    assert clock.sleeps[0] == 2
+
+
+def test_returns_a_running_job_without_waiting() -> None:
+    running = job(status="running", data=None, verification=None, outputs=[])
+    mock = Mock(json_response(running, 202, {"retry-after": "2"}))
+    result = mock.client().parse(file_url="https://example.com/a.pdf", preset="invoice", wait=False)
+    assert result["status"] == "running"
+    assert mock.calls[0].url == "https://api.parserkit.com/v1/parse?wait=0"
+
+
+def test_raises_job_failed_with_the_job() -> None:
+    failed = job(
+        status="failed",
+        error={"code": "CORRUPT_FILE", "message": "the PDF is damaged"},
+        data=None,
+        verification=None,
+        outputs=[],
+    )
+    mock = Mock(json_response({"error": failed["error"], "job": failed}, 422))
+    with pytest.raises(JobFailedError) as info:
+        mock.client().parse(b"%PDF", preset="invoice")
+    assert info.value.code == "CORRUPT_FILE"
+    assert info.value.status == 422
+    assert info.value.job["id"] == failed["id"]
+    assert len(mock.calls) == 1
+
+
+def test_gives_up_waiting_after_wait_timeout(clock: Clock) -> None:
+    running = job(status="running", data=None, verification=None, outputs=[])
+    mock = Mock(json_response(running, 202, {"retry-after": "2"}), *[json_response(running) for _ in range(10)])
+    with pytest.raises(WaitTimeoutError) as info:
+        mock.client().parse(file_url="https://example.com/a.pdf", preset="invoice", wait_timeout=5)
+    assert info.value.job["status"] == "running"
+    assert clock.now - 1_000 == pytest.approx(5)
+
+
+def test_waits_on_a_listed_job_by_fetching_it() -> None:
+    summary: Any = {
+        key: value for key, value in job().items() if key not in ("data", "verification", "documents", "warnings")
+    }
+    mock = Mock(json_response(job()))
+    result = mock.client().jobs.wait(summary)
+    assert result["data"] == job()["data"]
+    assert mock.calls[0].url == "https://api.parserkit.com/v1/jobs/job_0123456789abcdef?wait=60"
+
+
+def test_clamps_wait_s() -> None:
+    mock = Mock(json_response(job()), json_response(job()))
+    client = mock.client()
+    client.parse(file_url="https://example.com/a.pdf", preset="invoice", wait_s=500)
+    client.jobs.get("job_x", wait_s=-4)
+    assert mock.calls[0].url.endswith("/v1/parse?wait=60")
+    assert mock.calls[1].url == "https://api.parserkit.com/v1/jobs/job_x"
+
+
+def test_does_not_retry_other_4xx() -> None:
+    issue = {"path": "preset", "message": "unknown preset"}
+    mock = Mock(api_error(400, "INVALID_REQUEST", "check the fields", issues=[issue]))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().parse(file_url="https://example.com/a.pdf", preset="invoice")
+    assert info.value.issues == [issue]
+    assert len(mock.calls) == 1
+
+
+def test_honours_a_short_retry_after(clock: Clock) -> None:
+    mock = Mock(api_error(429, "RATE_LIMITED", "slow down", {"retry-after": "5"}), json_response(job()))
+    mock.client().jobs.get("job_x")
+    assert 5 <= clock.sleeps[0] <= 5.25
+
+
+def test_raises_at_once_on_a_long_retry_after() -> None:
+    mock = Mock(api_error(429, "RATE_LIMITED", "daily cap", {"retry-after": "3600"}))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().jobs.get("job_x")
+    assert info.value.retry_after == 3600
+    assert len(mock.calls) == 1
+
+
+def test_walks_every_page_of_jobs() -> None:
+    first = {"items": [job(id="job_a")], "next_cursor": "c2"}
+    second = {"items": [job(id="job_b")], "next_cursor": None}
+    mock = Mock(json_response(first), json_response(second))
+    ids = [item["id"] for item in mock.client().jobs.list(status="succeeded", limit=1)]
+    assert ids == ["job_a", "job_b"]
+    assert mock.calls[0].url == "https://api.parserkit.com/v1/jobs?limit=1&status=succeeded"
+    assert mock.calls[1].url == "https://api.parserkit.com/v1/jobs?limit=1&status=succeeded&cursor=c2"
+
+
+def test_stops_on_a_cursor_it_has_seen() -> None:
+    pages: List[Tuple[List[int], Optional[str]]] = [([1], "a"), ([2], "b"), ([3], "a")]
+    assert list(Paginator(lambda cursor: pages.pop(0))) == [1, 2, 3]
+
+
+def test_stops_after_max_pages() -> None:
+    counter = iter(range(1, 1_000_000))
+    walked = sum(1 for _ in Paginator(lambda cursor: ([], f"c{next(counter)}")).pages())
+    assert walked == MAX_PAGES
+
+
+def test_counts_a_404_on_a_retried_delete_as_done() -> None:
+    mock = Mock(api_error(502, "INTERNAL", "upstream"), api_error(404, "NOT_FOUND", "no such schema"))
+    assert mock.client().schemas.delete("sch_1") == {"id": "sch_1", "deleted": True}
+    assert [call.method for call in mock.calls] == ["DELETE", "DELETE"]
+
+
+def test_sends_big_files_through_an_upload(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_flow, "MULTIPART_MAX_BYTES", 3)
+    mock = Mock(
+        json_response(UPLOAD, 201),
+        json_response({"upload_id": UPLOAD["upload_id"], "bytes": 5, "sha256": "ab"}),
+        json_response(job()),
+    )
+    mock.client().parse(b"12345", file_name="scan.pdf", preset="bank_statement", idempotency_key="big-1")
+
+    create, put, parse = mock.calls
+    assert create.url == "https://api.parserkit.com/v1/uploads"
+    assert create.json() == {"file_name": "scan.pdf", "bytes": 5, "content_type": "application/pdf"}
+    assert create.headers["idempotency-key"] != "big-1"
+    assert put.method == "PUT"
+    assert put.url == UPLOAD["url"]
+    assert "authorization" not in put.headers
+    assert put.headers["content-length"] == "5"
+    assert put.body == b"12345"
+    assert parse.headers["idempotency-key"] == "big-1"
+    assert parse.json() == {"upload_id": UPLOAD["upload_id"], "preset": "bank_statement"}
+
+
+def test_streams_a_big_file_from_its_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(_flow, "MULTIPART_MAX_BYTES", 3)
+    monkeypatch.setattr(_flow, "CHUNK_BYTES", 2)
+    path = tmp_path / "statement.pdf"
+    path.write_bytes(b"12345")
+    mock = Mock(
+        json_response(UPLOAD, 201),
+        json_response({"upload_id": UPLOAD["upload_id"], "bytes": 5, "sha256": "ab"}),
+        json_response(job()),
+    )
+    mock.client().parse(path, preset="bank_statement")
+
+    put = mock.calls[1]
+    assert put.body == b"12345"
+    assert put.headers["content-length"] == "5"
+    assert "transfer-encoding" not in put.headers
+    assert mock.calls[0].json()["file_name"] == "statement.pdf"
+
+
+def test_counts_a_409_on_a_put_as_delivered_only_after_a_lost_reply() -> None:
+    lost = Mock(
+        httpx.ConnectError("reset"), api_error(409, "CONFLICT", "this upload link was already used or has expired")
+    )
+    assert lost.client().uploads.send(UPLOAD, b"12345") == {
+        "upload_id": UPLOAD["upload_id"],
+        "bytes": 5,
+        "sha256": None,
+    }
+
+    answered = Mock(
+        api_error(500, "INTERNAL", "boom"),
+        api_error(409, "CONFLICT", "this upload link was already used or has expired"),
+    )
+    with pytest.raises(ParserkitError) as info:
+        answered.client().uploads.send(UPLOAD, b"12345")
+    assert info.value.code == "CONFLICT"
+
+
+def test_checks_the_upload_link_before_sending() -> None:
+    mock = Mock()
+    client = mock.client()
+    wrong: Any = {**UPLOAD, "method": "POST"}
+    small: Any = {**UPLOAD, "max_bytes": 2}
+    with pytest.raises(ParserkitError) as wrong_method:
+        client.uploads.send(wrong, b"1")
+    assert wrong_method.value.code == "INVALID_RESPONSE"
+    with pytest.raises(ParserkitError) as too_big:
+        client.uploads.send(small, b"123")
+    assert too_big.value.code == "FILE_TOO_LARGE"
+    assert mock.calls == []
+
+
+@pytest.mark.parametrize(
+    ("link", "why"),
+    [
+        ("https://evil.example/f/x?sig=s", "not a Parserkit file host"),
+        ("https://files.parserkit.com.evil.example/f/x?sig=s", "not a Parserkit file host"),
+        ("http://files.parserkit.com/f/x?sig=s", "is not https"),
+        ("https://user@files.parserkit.com/f/x?sig=s", "carries credentials"),
+    ],
+)
+def test_refuses_signed_links_off_the_file_host(link: str, why: str) -> None:
+    mock = Mock()
+    with pytest.raises(ParserkitError) as info:
+        mock.client().files.download(output(url=link))
+    assert info.value.code == "INVALID_RESPONSE"
+    assert why in info.value.message
+    assert mock.calls == []
+
+
+def test_allows_the_api_host_and_a_file_hosts_override() -> None:
+    mock = Mock(httpx.Response(200, content=b"a"), httpx.Response(200, content=b"b"))
+    assert mock.client().files.download(output(url="https://api.parserkit.com/f/x?sig=s")) == b"a"
+    custom = mock.client(file_hosts=["cdn.example.com"])
+    assert custom.files.download(output(url="https://cdn.example.com/f/x?sig=s")) == b"b"
+
+
+def test_allows_plain_http_links_only_to_a_local_api() -> None:
+    mock = Mock(httpx.Response(200, content=b"a"))
+    local = mock.client(base_url="http://localhost:8787")
+    assert local.files.download(output(url="http://localhost:8787/f/x?sig=s")) == b"a"
+    with pytest.raises(ParserkitError):
+        local.files.download(output(url="http://files.localhost:8787/f/x?sig=s"))
+
+
+def test_never_follows_a_redirect() -> None:
+    mock = Mock(httpx.Response(302, headers={"location": "https://evil.example/"}))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().files.download(output())
+    assert info.value.code == "INVALID_RESPONSE"
+    assert info.value.status == 302
+    assert len(mock.calls) == 1
+
+
+def test_downloads_without_the_api_key() -> None:
+    mock = Mock(httpx.Response(200, content=b'{"a":1}'))
+    assert mock.client().files.download(job(), "output.json") == b'{"a":1}'
+    assert "authorization" not in mock.calls[0].headers
+
+
+def test_refreshes_a_rejected_link_once() -> None:
+    stale = job(outputs=[output(url="https://files.parserkit.com/f/old?sig=old")])
+    fresh = job(outputs=[output(url="https://files.parserkit.com/f/new?sig=new")])
+    mock = Mock(
+        api_error(403, "FORBIDDEN", "this link is not valid or has expired"),
+        json_response(fresh),
+        httpx.Response(200, content=b"ok"),
+    )
+    mock.client().files.download(stale, "output.json")
+    assert [call.url for call in mock.calls] == [
+        "https://files.parserkit.com/f/old?sig=old",
+        "https://api.parserkit.com/v1/jobs/job_0123456789abcdef",
+        "https://files.parserkit.com/f/new?sig=new",
+    ]
+
+
+def test_refreshes_an_expired_link_before_using_it() -> None:
+    stale = job(
+        outputs=[output(url="https://files.parserkit.com/f/old?sig=old", expires_at="2001-01-01T00:00:00.000Z")]
+    )
+    fresh = job(outputs=[output(url="https://files.parserkit.com/f/new?sig=new")])
+    mock = Mock(json_response(fresh), httpx.Response(200, content=b"ok"))
+    mock.client().files.download(stale, "output.json")
+    assert [call.url for call in mock.calls][1] == "https://files.parserkit.com/f/new?sig=new"
+
+
+def test_names_the_outputs_a_job_has() -> None:
+    with pytest.raises(ParserkitError) as info:
+        Mock().client().files.download(job(), "xero.csv")
+    assert info.value.code == "NOT_FOUND"
+    assert "output.json" in info.value.message
+
+
+def test_downloads_to_a_path_atomically(tmp_path: Path) -> None:
+    mock = Mock(httpx.Response(200, content=b"a,b\n1,2\n"))
+    target = mock.client().files.download_to(
+        job(outputs=[output(name="output.csv")]), tmp_path / "out" / "invoice.csv", name="output.csv"
+    )
+    assert target.read_bytes() == b"a,b\n1,2\n"
+    assert os.listdir(tmp_path / "out") == ["invoice.csv"]
+
+
+def test_never_reuses_or_follows_an_existing_part_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me")
+    (tmp_path / "invoice.csv.part").symlink_to(victim)
+    mock = Mock(httpx.Response(200, content=b"a,b\n"), httpx.Response(200, content=b"c,d\n"))
+    client = mock.client()
+    client.files.download_to(output(), tmp_path / "invoice.csv")
+    assert victim.read_text() == "keep me"
+
+    # A collision on the random name fails instead of writing through the link
+    monkeypatch.setattr("parserkit._client.secrets.token_hex", lambda size: "fixed")
+    (tmp_path / ".again.csv.fixed.part").symlink_to(victim)
+    with pytest.raises(FileExistsError):
+        client.files.download_to(output(), tmp_path / "again.csv")
+    assert victim.read_text() == "keep me"
+    assert (tmp_path / ".again.csv.fixed.part").is_symlink()
+    assert sorted(os.listdir(tmp_path)) == [".again.csv.fixed.part", "invoice.csv", "invoice.csv.part", "victim.txt"]
+
+
+def test_cleans_up_a_failed_download(tmp_path: Path) -> None:
+    def broken() -> Iterator[bytes]:
+        yield b"partial"
+        raise httpx.ReadError("connection reset")
+
+    mock = Mock(httpx.Response(200, content=broken()))
+    with pytest.raises(NetworkError):
+        mock.client().files.download_to(output(), tmp_path / "out.json")
+    assert os.listdir(tmp_path) == []
+
+
+def test_keeps_signed_links_and_the_key_out_of_network_errors() -> None:
+    reason = f"refused for https://files.parserkit.com/f/x?sig=secret-signature with {API_KEY}"
+    mock = Mock(httpx.ConnectError(reason))
+    with pytest.raises(NetworkError) as info:
+        mock.client(max_retries=0).files.download(output())
+    error = info.value
+    text = f"{error} {error.__cause__}"
+    assert "refused for https://files.parserkit.com/f/x?[redacted]" in text
+    assert "secret-signature" not in text
+    assert API_KEY not in text
+    assert error.__context__ is None
+    assert error.__cause__ is not None and error.__cause__.__cause__ is None
+
+
+def test_puts_the_sample_hint_in_the_query_for_multipart() -> None:
+    mock = Mock(json_response(job(mode="schema_from_sample")))
+    mock.client().schemas.from_sample(b"%PDF", hint="freight invoices")
+    call = mock.calls[0]
+    assert call.url == "https://api.parserkit.com/v1/schemas/from-sample?wait=60&hint=freight+invoices"
+    assert call.body.count(b"Content-Disposition") == 1
+    assert KEY_PATTERN.match(call.headers["idempotency-key"])
+
+
+def test_puts_the_sample_hint_in_the_body_for_urls() -> None:
+    mock = Mock(json_response(job(mode="schema_from_sample")))
+    mock.client().schemas.from_sample(file_url="https://example.com/a.pdf", hint="receipts")
+    assert mock.calls[0].json() == {"file_url": "https://example.com/a.pdf", "hint": "receipts"}
+
+
+def test_retries_a_sample_like_parse_with_one_key() -> None:
+    sample = job(mode="schema_from_sample")
+    mock = Mock(api_error(503, "CONTAINER_UNAVAILABLE", "busy"), httpx.ConnectError("reset"), json_response(sample))
+    mock.client().schemas.from_sample(file_url="https://example.com/a.pdf", idempotency_key="sample-1")
+    assert [call.headers["idempotency-key"] for call in mock.calls] == ["sample-1", "sample-1", "sample-1"]
+
+
+def test_retries_creates_and_updates_only_on_429() -> None:
+    attempts: List[Callable[[Parserkit], object]] = [
+        lambda client: client.schemas.create(name="Invoices", preset="invoice"),
+        lambda client: client.inboxes.update("ibx_1", status="paused"),
+        lambda client: client.vault.passwords.create(label="bank", password="hunter2"),
+    ]
+    for attempt in attempts:
+        mock = Mock(api_error(503, "CONTAINER_UNAVAILABLE", "busy"))
+        with pytest.raises(ParserkitError):
+            attempt(mock.client())
+        assert len(mock.calls) == 1
+
+    refused = Mock(
+        api_error(429, "RATE_LIMITED", "slow down", {"retry-after": "1"}), json_response({"id": "ibx_1"}, 201)
+    )
+    refused.client().inboxes.create(preset="invoice")
+    assert len(refused.calls) == 2
+
+
+def test_sends_only_the_fields_passed_on_update() -> None:
+    mock = Mock(json_response({"id": "sch_1", "version": 3}), json_response({"id": "ibx_1"}))
+    client = mock.client()
+    client.schemas.update("sch_1", name="Invoices v2", description=None, version=2)
+    client.inboxes.update("ibx_1", webhook_url=None, rotate_forwarding_address=True)
+    assert mock.calls[0].method == "PATCH"
+    assert mock.calls[0].json() == {"name": "Invoices v2", "description": None, "version": 2}
+    assert mock.calls[1].json() == {"webhook_url": None, "rotate_forwarding_address": True}
+
+
+def test_keeps_vault_passwords_under_vault() -> None:
+    mock = Mock(json_response({"id": "pwd_1", "label": "bank", "created_at": ""}, 201))
+    mock.client().vault.passwords.create(label="bank", password="hunter2")
+    assert mock.calls[0].url == "https://api.parserkit.com/v1/vault/passwords"
+    assert mock.calls[0].json() == {"label": "bank", "password": "hunter2"}
+
+
+def test_refuses_a_body_declared_over_the_cap() -> None:
+    mock = Mock(httpx.Response(200, content=b"{}", headers={"content-length": str(MAX_RESPONSE_BYTES + 1)}))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().jobs.get("job_x")
+    assert info.value.code == "INVALID_RESPONSE"
+
+
+def test_stops_reading_a_streamed_body_at_the_cap() -> None:
+    pulled = 0
+
+    def endless() -> Iterator[bytes]:
+        nonlocal pulled
+        while True:
+            pulled += 1
+            yield b" " * 1_000_000
+
+    mock = Mock(httpx.Response(200, content=endless()))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().jobs.get("job_x")
+    assert info.value.code == "INVALID_RESPONSE"
+    assert pulled < 15
+
+
+def test_caps_long_error_messages_and_details() -> None:
+    mock = Mock(api_error(400, "INVALID_REQUEST", "x" * 5000, blob="y" * 20_000))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().jobs.get("job_x")
+    assert len(info.value.message) <= 1003
+    assert info.value.details == {}
+
+
+def test_redacts_the_key_from_a_failed_job() -> None:
+    failed = job(
+        status="failed",
+        error={"code": "INTERNAL", "message": f"saw {API_KEY}"},
+        data=None,
+        verification=None,
+        outputs=[],
+    )
+    mock = Mock(json_response({"error": failed["error"], "job": failed}, 500))
+    with pytest.raises(JobFailedError) as info:
+        mock.client().parse(file_url="https://example.com/a.pdf", preset="invoice")
+    assert info.value.message == "saw [redacted]"
+    assert API_KEY not in repr(info.value.job)
+    assert len(mock.calls) == 1
+
+
+def test_redacts_signed_links_in_httpx_logs(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        logging.getLogger("httpx").info(
+            "HTTP Request: %s %s", "GET", httpx.URL("https://files.parserkit.com/f/x?exp=1&sig=secret")
+        )
+    assert caplog.messages == ["HTTP Request: GET https://files.parserkit.com/f/x?[redacted]"]
+
+
+def test_closes_only_its_own_http_client() -> None:
+    mine = httpx.Client(transport=httpx.MockTransport(Mock().handler))
+    Parserkit(API_KEY, http_client=mine).close()
+    assert not mine.is_closed
+    with Parserkit(API_KEY) as owned:
+        http = owned._http
+    assert http.is_closed

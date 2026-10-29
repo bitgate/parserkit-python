@@ -311,9 +311,8 @@ class Jobs:
         """Waits until the job finishes. Raises JobFailedError when it fails and WaitTimeoutError when wait_timeout runs out."""
         options = _flow.options_of(timeout, max_retries)
         deadline = _flow.now() + _flow.check_wait_timeout(wait_timeout)
-        start = None if isinstance(job, str) else cast(Job, job)
         flow = _flow.wait_flow(
-            self._config, _job_id(job), start, deadline, _flow.clamp_wait(wait_s, _flow.MAX_WAIT_S), options
+            self._config, _job_id(job), None, deadline, _flow.clamp_wait(wait_s, _flow.MAX_WAIT_S), options
         )
         return self._driver.run(flow)
 
@@ -689,7 +688,7 @@ class Files:
         max_retries: Optional[int] = None,
     ) -> Path:
         """Streams an output to a file. It lands under its final name only once complete."""
-        target = Path(path).resolve()
+        target = Path(os.path.abspath(path))
         target.parent.mkdir(parents=True, exist_ok=True)
         response = self._driver.run(
             _flow.open_output_flow(self._config, source, name, _flow.options_of(timeout, max_retries))
@@ -894,9 +893,8 @@ class AsyncJobs:
         """Waits until the job finishes. Raises JobFailedError when it fails and WaitTimeoutError when wait_timeout runs out."""
         options = _flow.options_of(timeout, max_retries)
         deadline = _flow.now() + _flow.check_wait_timeout(wait_timeout)
-        start = None if isinstance(job, str) else cast(Job, job)
         flow = _flow.wait_flow(
-            self._config, _job_id(job), start, deadline, _flow.clamp_wait(wait_s, _flow.MAX_WAIT_S), options
+            self._config, _job_id(job), None, deadline, _flow.clamp_wait(wait_s, _flow.MAX_WAIT_S), options
         )
         return await self._driver.run(flow)
 
@@ -1263,7 +1261,7 @@ class AsyncFiles:
         max_retries: Optional[int] = None,
     ) -> Path:
         """Streams an output to a file. It lands under its final name only once complete."""
-        target = Path(path).resolve()
+        target = Path(os.path.abspath(path))
         target.parent.mkdir(parents=True, exist_ok=True)
         response = await self._driver.run(
             _flow.open_output_flow(self._config, source, name, _flow.options_of(timeout, max_retries))

@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+from typing import Any, Awaitable, Iterator, List, TypeVar
+
+import httpx
+import pytest
+from conftest import API_KEY, Clock, Mock, api_error, job, json_response, output
+
+from parserkit import AsyncParserkit, JobFailedError, NetworkError, ParserkitError, WaitTimeoutError, _flow
+
+T = TypeVar("T")
+
+
+def run(awaitable: Awaitable[T]) -> T:
+    async def main() -> T:
+        return await awaitable
+
+    return asyncio.run(main())
+
+
+def test_parses_a_file_and_returns_the_job() -> None:
+    mock = Mock(json_response(job()))
+    result = run(mock.async_client().parse(b"%PDF", file_name="invoice.pdf", preset="invoice"))
+    assert result["id"] == "job_0123456789abcdef"
+    assert mock.calls[0].headers["authorization"] == f"Bearer {API_KEY}"
+    assert b'name="file"; filename="invoice.pdf"' in mock.calls[0].body
+
+
+def test_retries_with_one_key_and_then_polls(clock: Clock) -> None:
+    running = job(status="running", data=None, verification=None, outputs=[])
+    mock = Mock(
+        httpx.ConnectError("reset"),
+        json_response(running, 202, {"retry-after": "2"}),
+        json_response(running),
+        json_response(job()),
+    )
+    result = run(mock.async_client().parse(file_url="https://example.com/a.pdf", preset="invoice"))
+    assert result["status"] == "succeeded"
+    assert mock.calls[0].headers["idempotency-key"] == mock.calls[1].headers["idempotency-key"]
+    assert [call.method for call in mock.calls] == ["POST", "POST", "GET", "GET"]
+    assert 2 in clock.sleeps
+
+
+def test_raises_job_failed() -> None:
+    failed = job(status="failed", error={"code": "PASSWORD_REQUIRED", "message": "locked"}, data=None, outputs=[])
+    mock = Mock(json_response({"error": failed["error"], "job": failed}, 422))
+    with pytest.raises(JobFailedError) as info:
+        run(mock.async_client().parse(b"%PDF", preset="bank_statement"))
+    assert info.value.code == "PASSWORD_REQUIRED"
+
+
+def test_waits_on_a_job_until_the_timeout() -> None:
+    running = job(status="running", data=None, verification=None, outputs=[])
+    mock = Mock(*[json_response(running) for _ in range(5)])
+    with pytest.raises(WaitTimeoutError):
+        run(mock.async_client().jobs.wait("job_0123456789abcdef", wait_timeout=3))
+
+
+def test_walks_pages_with_async_for() -> None:
+    first = {"items": [{"id": "sch_a"}], "next_cursor": "c2"}
+    second = {"items": [{"id": "sch_b"}], "next_cursor": None}
+    mock = Mock(json_response(first), json_response(second))
+
+    async def collect() -> List[Any]:
+        return [item["id"] async for item in mock.async_client().schemas.list()]
+
+    assert asyncio.run(collect()) == ["sch_a", "sch_b"]
+
+
+def test_streams_a_big_file_from_its_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(_flow, "MULTIPART_MAX_BYTES", 3)
+    monkeypatch.setattr(_flow, "CHUNK_BYTES", 2)
+    path = tmp_path / "scan.pdf"
+    path.write_bytes(b"12345")
+    upload = {
+        "upload_id": "upl_0123456789abcdef",
+        "method": "PUT",
+        "url": "https://files.parserkit.com/u/upl_0123456789abcdef?sig=s",
+        "max_bytes": 5,
+        "expires_at": "2026-10-29T02:00:00.000Z",
+    }
+    mock = Mock(
+        json_response(upload, 201), json_response({"upload_id": upload["upload_id"], "bytes": 5}), json_response(job())
+    )
+    run(mock.async_client().parse(path, preset="invoice"))
+    put = mock.calls[1]
+    assert put.body == b"12345"
+    assert put.headers["content-length"] == "5"
+    assert "authorization" not in put.headers
+
+
+def test_retries_creates_only_on_429() -> None:
+    mock = Mock(api_error(502, "INTERNAL", "upstream"))
+    with pytest.raises(ParserkitError):
+        run(mock.async_client().schemas.create(name="Invoices", preset="invoice"))
+    assert len(mock.calls) == 1
+
+
+def test_sends_a_stable_key_with_a_sample() -> None:
+    mock = Mock(api_error(500, "INTERNAL", "boom"), json_response(job(mode="schema_from_sample")))
+    run(mock.async_client().schemas.from_sample(b"%PDF", file_name="sample.pdf"))
+    first, second = (call.headers["idempotency-key"] for call in mock.calls)
+    assert first == second
+
+
+def test_downloads_to_a_path(tmp_path: Path) -> None:
+    mock = Mock(httpx.Response(200, content=b"{}"))
+    target = run(mock.async_client().files.download_to(output(), tmp_path / "out.json"))
+    assert target.read_bytes() == b"{}"
+    assert os.listdir(tmp_path) == ["out.json"]
+
+
+def test_cleans_up_a_failed_download(tmp_path: Path) -> None:
+    def broken() -> Iterator[bytes]:
+        yield b"partial"
+        raise httpx.ReadError("connection reset")
+
+    class Broken(httpx.AsyncByteStream):
+        async def __aiter__(self) -> Any:
+            for chunk in broken():
+                yield chunk
+
+    mock = Mock(httpx.Response(200, stream=Broken()))
+    with pytest.raises(NetworkError):
+        run(mock.async_client().files.download_to(output(), tmp_path / "out.json"))
+    assert os.listdir(tmp_path) == []
+
+
+def test_refuses_links_off_the_file_host() -> None:
+    mock = Mock()
+    with pytest.raises(ParserkitError) as info:
+        run(mock.async_client().files.download(output(url="https://evil.example/f?sig=s")))
+    assert info.value.code == "INVALID_RESPONSE"
+    assert mock.calls == []
+
+
+def test_closes_only_its_own_http_client() -> None:
+    mine = httpx.AsyncClient(transport=httpx.MockTransport(Mock().ahandler))
+
+    async def scenario() -> bool:
+        await AsyncParserkit(API_KEY, http_client=mine).aclose()
+        async with AsyncParserkit(API_KEY) as owned:
+            http = owned._http
+        return http.is_closed
+
+    assert run(scenario())
+    assert not mine.is_closed

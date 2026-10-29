@@ -15,7 +15,7 @@ SIGNATURE_HEADER = "Parserkit-Signature"
 DEFAULT_TOLERANCE_S = 300
 MAX_SIGNATURES = 10
 
-_TIMESTAMP = re.compile(r"\d{1,12}")
+_TIMESTAMP = re.compile(r"[0-9]{1,12}")
 _SIGNATURE = re.compile(r"[0-9a-fA-F]{64}")
 
 
