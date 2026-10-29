@@ -319,6 +319,22 @@ def test_streams_a_big_file_from_its_path(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert mock.calls[0].json()["file_name"] == "statement.pdf"
 
 
+def test_refuses_a_file_that_changes_while_it_uploads(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(_flow, "MULTIPART_MAX_BYTES", 3)
+    path = tmp_path / "growing.pdf"
+    path.write_bytes(b"12345")
+
+    def grow(request: httpx.Request) -> httpx.Response:
+        with path.open("ab") as handle:
+            handle.write(b"678")
+        return json_response(UPLOAD, 201)
+
+    mock = Mock(grow)
+    with pytest.raises(OSError, match="changed size"):
+        mock.client().parse(path, preset="invoice")
+    assert [call.url for call in mock.calls] == ["https://api.parserkit.com/v1/uploads"]
+
+
 def test_counts_a_409_on_a_put_as_delivered_only_after_a_lost_reply() -> None:
     lost = Mock(
         httpx.ConnectError("reset"), api_error(409, "CONFLICT", "this upload link was already used or has expired")

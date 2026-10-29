@@ -159,12 +159,18 @@ class Payload:
 
     def _chunks(self) -> Iterator[bytes]:
         assert self.path is not None
+        left = self.size
         with self.path.open("rb") as handle:
-            while True:
-                chunk = handle.read(CHUNK_BYTES)
+            while left > 0:
+                chunk = handle.read(min(CHUNK_BYTES, left))
                 if not chunk:
-                    return
+                    break
+                left -= len(chunk)
                 yield chunk
+
+            # The upload link was made for the size we measured, so a file that changed since cannot go out
+            if left or handle.read(1):
+                raise OSError(f"{self.path.name} changed size while it was being sent")
 
     async def _achunks(self) -> AsyncIterator[bytes]:
         for chunk in self._chunks():
