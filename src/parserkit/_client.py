@@ -46,9 +46,6 @@ T = TypeVar("T")
 
 DEFAULT_BASE_URL = "https://api.parserkit.com"
 
-DEFAULT_FILE_HOSTS: Tuple[str, ...] = ("files.parserkit.com", "api.parserkit.com")
-"""Where signed links may point with the default base URL. Another base URL allows files.<its host minus "api."> and its own host."""
-
 DEFAULT_TIMEOUT_S = 60.0
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_WAIT_TIMEOUT_S = 900.0
@@ -102,6 +99,12 @@ def _parse_base_url(value: str) -> Tuple[str, str, bool]:
     return f"{parsed.scheme}://{netloc}{parsed.path.rstrip('/')}", netloc, local
 
 
+def default_file_hosts(base_url: str = DEFAULT_BASE_URL) -> Tuple[str, ...]:
+    """Where signed links may point for a base URL: files.<its host minus "api."> and its own host."""
+    host = _parse_base_url(base_url)[1]
+    return (f"files.{re.sub(r'^api[.]', '', host)}", host)
+
+
 def _config(
     api_key: Optional[str],
     base_url: Optional[str],
@@ -112,10 +115,10 @@ def _config(
     key = os.environ.get("PARSERKIT_API_KEY") if api_key is None else api_key
     if not isinstance(key, str) or not key.strip():
         raise ParserkitError("MISSING_API_KEY", "pass api_key or set the PARSERKIT_API_KEY environment variable")
-    base, host, local = _parse_base_url(DEFAULT_BASE_URL if base_url is None else base_url)
+    base, _, local = _parse_base_url(DEFAULT_BASE_URL if base_url is None else base_url)
     if isinstance(file_hosts, str):
         raise TypeError("file_hosts must be a list of hosts, not one string")
-    hosts = (f"files.{re.sub(r'^api[.]', '', host)}", host) if file_hosts is None else tuple(file_hosts)
+    hosts = default_file_hosts(base) if file_hosts is None else tuple(file_hosts)
     return Config(
         base_url=base,
         timeout=_flow.check_timeout(timeout),

@@ -279,7 +279,7 @@ client = Parserkit(
     base_url="https://api.parserkit.com",  # https, or http on localhost
     timeout=60.0,  # seconds per attempt; long polls and file transfers get more
     max_retries=3,
-    file_hosts=["files.parserkit.com", "api.parserkit.com"],  # hosts signed links may use; follows base_url by default
+    file_hosts=["files.parserkit.com", "api.parserkit.com"],  # hosts signed links may use; default_file_hosts(base_url)
     http_client=httpx.Client(proxy="http://proxy.internal:3128"),  # your own client, for proxies or custom TLS
 )
 ```

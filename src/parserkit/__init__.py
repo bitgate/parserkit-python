@@ -2,7 +2,6 @@
 
 from ._client import (
     DEFAULT_BASE_URL,
-    DEFAULT_FILE_HOSTS,
     AsyncFiles,
     AsyncInboxes,
     AsyncJobs,
@@ -20,6 +19,7 @@ from ._client import (
     Vault,
     VaultPasswords,
     Webhooks,
+    default_file_hosts,
 )
 from ._errors import (
     ApiErrorCode,
@@ -132,7 +132,6 @@ __version__ = VERSION
 
 __all__ = [
     "DEFAULT_BASE_URL",
-    "DEFAULT_FILE_HOSTS",
     "DEFAULT_TOLERANCE_S",
     "MAX_PAGES",
     "MAX_RESPONSE_BYTES",
@@ -256,5 +255,6 @@ __all__ = [
     "WebhookVerificationError",
     "Webhooks",
     "__version__",
+    "default_file_hosts",
     "verify_webhook",
 ]

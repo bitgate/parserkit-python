@@ -20,7 +20,9 @@ from parserkit import (
     Parserkit,
     ParserkitError,
     WaitTimeoutError,
+    _client,
     _flow,
+    default_file_hosts,
 )
 
 KEY_PATTERN = re.compile(r"^[\x21-\x7e]{1,255}$")
@@ -399,6 +401,19 @@ def test_allows_the_api_host_and_a_file_hosts_override() -> None:
     assert mock.client().files.download(output(url="https://api.parserkit.com/f/x?sig=s")) == b"a"
     custom = mock.client(file_hosts=["cdn.example.com"])
     assert custom.files.download(output(url="https://cdn.example.com/f/x?sig=s")) == b"b"
+
+
+def test_derives_the_file_hosts_from_the_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert default_file_hosts() == ("files.parserkit.com", "api.parserkit.com")
+    assert default_file_hosts("https://api.example.com/v2/") == ("files.example.com", "api.example.com")
+    assert default_file_hosts("http://localhost:8787") == ("files.localhost:8787", "localhost:8787")
+
+    # The constructor asks it, so changing it changes which hosts a client trusts
+    monkeypatch.setattr(_client, "default_file_hosts", lambda base_url: ("cdn.example.com",))
+    mock = Mock(httpx.Response(200, content=b"a"))
+    assert mock.client().files.download(output(url="https://cdn.example.com/f/x?sig=s")) == b"a"
+    with pytest.raises(ParserkitError):
+        mock.client().files.download(output(url="https://files.parserkit.com/f/x?sig=s"))
 
 
 def test_allows_plain_http_links_only_to_a_local_api() -> None:
