@@ -254,9 +254,10 @@ def _issues(value: object) -> List[Issue]:
     ]
 
 
-def error_from_response(status: int, headers: Mapping[str, str], body: object, text: str) -> ParserkitError:
+def error_from_response(
+    status: int, headers: Mapping[str, str], body: object, text: str, request_id: Optional[str]
+) -> ParserkitError:
     retry_after = parse_retry_after(headers.get("retry-after"))
-    request_id = request_id_of(headers, body)
     error = body.get("error") if isinstance(body, dict) else None
 
     if isinstance(error, dict) and isinstance(error.get("code"), str) and isinstance(error.get("message"), str):

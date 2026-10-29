@@ -153,7 +153,7 @@ job = client.jobs.load_data(job)
 print(job["data"])  # None when the job has more than one document; see job["documents"]
 ```
 
-The link is signed: an expired one is refreshed through `jobs.get` once. `DATA_UNAVAILABLE` means the data cannot be had: no link, a link still expired after the refresh, or data that does not match the job's documents.
+The link is signed: an expired or rejected one is refreshed through `jobs.get` once, and a refreshed job that carries its data inline comes back as it is. `DATA_UNAVAILABLE` means the data cannot be had: no link, a link still expired after the refresh, or data that does not match the job's documents.
 
 ### Downloads
 
@@ -286,7 +286,7 @@ except ParserkitError as error:
 - Creating or updating a schema, inbox or vault password sends no key and is retried only on 429, because the API cannot tell a repeat from a new request. If you retry one yourself after a lost answer, a schema name or inbox address that already exists answers 409 `CONFLICT`.
 - `Retry-After` is honoured up to 60 seconds. A longer one means a daily cap; the error is raised at once with `error.retry_after` set.
 - Other 4xx answers are not retried. `INVALID_REQUEST` and `INVALID_SCHEMA` list what is wrong in `error.issues`.
-- Redirects are never followed. Signed upload and download links are only fetched over https from `files.parserkit.com` or the API host (see `file_hosts`), and never get the API key. The SDK strips the query from every file-host URL in `httpx` log lines, and the key and every URL query from the text of any answer that becomes an error.
+- Redirects are never followed. Signed upload and download links are only fetched over https from `files.parserkit.com` or the API host (see `file_hosts`), and never get the API key. The SDK strips the query from every file-host URL in `httpx` log lines, and the key, every URL query and any `user:password@` in a URL from the text of any answer (request ids included) that becomes an error.
 
 ## Options
 

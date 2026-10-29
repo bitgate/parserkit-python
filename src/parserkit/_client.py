@@ -15,7 +15,7 @@ from typing import Any, BinaryIO, Dict, List, Literal, Optional, Sequence, Set, 
 import httpx
 
 from . import _flow
-from ._errors import ParserkitError, request_id_of
+from ._errors import ParserkitError
 from ._flow import OMIT, Call, Config, Flow, Options, ParseRequest, Received, Sleep, Source
 from ._pagination import AsyncPaginator, Paginator
 from ._presets import Preset
@@ -409,7 +409,9 @@ class Jobs:
             return job
         options = _flow.options_of(timeout, max_retries)
         current, opened = self._driver.run(_flow.open_data_flow(self._config, job, options))
-        request_id = request_id_of(opened.response.headers)
+        if opened is None:
+            return current
+        request_id = self._config.request_id(opened.response.headers)
         return _flow.with_data(current, _read_all(self._config, opened), request_id)
 
 
@@ -998,7 +1000,9 @@ class AsyncJobs:
             return job
         options = _flow.options_of(timeout, max_retries)
         current, opened = await self._driver.run(_flow.open_data_flow(self._config, job, options))
-        request_id = request_id_of(opened.response.headers)
+        if opened is None:
+            return current
+        request_id = self._config.request_id(opened.response.headers)
         return _flow.with_data(current, await _aread_all(self._config, opened), request_id)
 
 

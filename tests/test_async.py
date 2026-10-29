@@ -202,6 +202,10 @@ def test_refuses_an_output_listed_over_max_download_bytes(tmp_path: Path) -> Non
     with pytest.raises(ParserkitError) as saved:
         run(client.files.download_to(output(), tmp_path / "out.json"))
     assert saved.value.details == {"bytes": 7, "max_download_bytes": 6}
+    expired = job(outputs=[output(expires_at="2001-01-01T00:00:00.000Z")])
+    with pytest.raises(ParserkitError) as refreshed:
+        run(client.files.download(expired, "output.json"))
+    assert refreshed.value.code == "FILE_TOO_LARGE"
     assert mock.calls == []
 
 
@@ -232,6 +236,36 @@ def test_loads_omitted_data_from_data_url() -> None:
     assert loaded["data"] == {"total": 121}
     assert loaded["documents"] == [document]
     assert run(client.jobs.load_data(loaded)) is loaded
+
+
+def test_returns_a_refreshed_job_whose_data_came_inline() -> None:
+    document = {"index": 0, "name": "a.pdf", "data": None, "provenance": None, "verification": None}
+    omitted = job(
+        data=None,
+        data_omitted=True,
+        documents=[document],
+        data_url="https://files.parserkit.com/d/x/data.json?exp=1&sig=s",
+        data_url_expires_at="2000-01-01T00:00:00.000Z",
+    )
+    mock = Mock(json_response(job()))
+    assert run(mock.async_client().jobs.load_data(omitted)) == job()
+    assert len(mock.calls) == 1
+
+
+def test_redacts_the_request_id_of_a_data_file() -> None:
+    document = {"index": 0, "name": "a.pdf", "data": None, "provenance": None, "verification": None}
+    omitted = job(
+        data=None,
+        data_omitted=True,
+        documents=[document],
+        data_url="https://files.parserkit.com/d/x/data.json?exp=1&sig=s",
+        data_url_expires_at="2999-01-01T00:00:00.000Z",
+    )
+    leaky = "https://files.parserkit.com/f/x?sig=secret-signature"
+    mock = Mock(httpx.Response(200, content=b"not json", headers={"request-id": leaky}))
+    with pytest.raises(ParserkitError) as info:
+        run(mock.async_client().jobs.load_data(omitted))
+    assert info.value.request_id == "https://files.parserkit.com/f/x?[redacted]"
 
 
 def test_refuses_links_off_the_file_host() -> None:

@@ -421,12 +421,13 @@ def test_hashes_a_file_while_it_streams(monkeypatch: pytest.MonkeyPatch, tmp_pat
 
 def test_retries_an_upload_while_another_put_is_in_flight(clock: Clock) -> None:
     mock = Mock(
-        api_error(409, "CONFLICT", "another upload to this link is in progress"),
+        api_error(409, "CONFLICT", "another upload to this link is in progress", headers={"retry-after": "7"}),
         json_response({"upload_id": UPLOAD["upload_id"], "bytes": 5, "sha256": SHA_12345}),
     )
     assert mock.client().uploads.send(UPLOAD, b"12345")["sha256"] == SHA_12345
     assert [call.method for call in mock.calls] == ["PUT", "PUT"]
     assert len(clock.sleeps) == 1
+    assert 7 <= clock.sleeps[0] < 7.25
 
 
 def test_raises_an_expired_upload_link_without_retrying() -> None:
@@ -550,7 +551,7 @@ def test_drops_details_too_deep_to_measure() -> None:
     for _ in range(100_000):
         deep = [deep]
     body = {"error": {"code": "INVALID_REQUEST", "message": "bad", "deep": deep}}
-    assert error_from_response(400, httpx.Headers(), body, "").details == {}
+    assert error_from_response(400, httpx.Headers(), body, "", None).details == {}
 
 
 @pytest.mark.parametrize(
@@ -640,6 +641,18 @@ def test_refreshes_an_expired_link_before_using_it() -> None:
     assert [call.url for call in mock.calls][1] == "https://files.parserkit.com/f/new?sig=new"
 
 
+def test_refreshes_a_link_only_once() -> None:
+    stale = job(
+        outputs=[output(url="https://files.parserkit.com/f/old?sig=old", expires_at="2001-01-01T00:00:00.000Z")]
+    )
+    fresh = job(outputs=[output(url="https://files.parserkit.com/f/new?sig=new")])
+    mock = Mock(json_response(fresh), api_error(403, "FORBIDDEN", "this link is not valid or has expired"))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().files.download(stale, "output.json")
+    assert info.value.code == "FORBIDDEN"
+    assert len(mock.calls) == 2
+
+
 def test_downloads_exactly_the_size_an_output_lists() -> None:
     mock = Mock(httpx.Response(200, content=iter([b"a,b\n", b"1,2\n"])))
     assert mock.client().files.download(output(bytes=8)) == b"a,b\n1,2\n"
@@ -726,7 +739,7 @@ def test_caps_an_output_without_a_size_at_max_download_bytes() -> None:
         assert why in info.value.message
 
 
-@pytest.mark.parametrize("size", ["7", -1, True, 7.0])
+@pytest.mark.parametrize("size", ["7", -1, True, 7.0, 2**53])
 def test_refuses_an_output_with_a_malformed_size(size: Any) -> None:
     mock = Mock(httpx.Response(200, content=b"1234567"))
     with pytest.raises(ParserkitError) as info:
@@ -741,6 +754,7 @@ def test_refuses_an_output_listed_over_max_download_bytes_before_any_request(tmp
     attempts: List[Callable[[], object]] = [
         lambda: client.files.download(output()),
         lambda: client.files.download(job(outputs=[output()]), "output.json"),
+        lambda: client.files.download(job(outputs=[output(expires_at="2001-01-01T00:00:00.000Z")]), "output.json"),
         lambda: client.files.download_to(output(), tmp_path / "out.json"),
     ]
     for attempt in attempts:
@@ -831,6 +845,7 @@ def test_loads_omitted_data_from_data_url() -> None:
     assert loaded["verification"] == one["verification"]
     assert loaded.get("data_omitted") is False
     assert loaded.get("data_url") is None
+    assert loaded.get("data_url_expires_at") is None
     assert result.get("data_omitted") is True
     fetch = mock.calls[1]
     assert fetch.url == DATA_URL
@@ -870,10 +885,27 @@ def test_refreshes_an_expired_data_url_once(first: Any) -> None:
     assert urls[-2:] == ["https://api.parserkit.com/v1/jobs/job_0123456789abcdef", fresh["data_url"]]
 
 
+@pytest.mark.parametrize("expired", [True, False])
+def test_returns_a_refreshed_job_whose_data_came_inline(expired: bool) -> None:
+    one = full_document(0, 121.0)
+    source = omitted_job(one, data_url_expires_at="2000-01-01T00:00:00.000Z" if expired else "2999-01-01T00:00:00Z")
+    answers: List[Any] = [json_response(job())]
+    if not expired:
+        answers.insert(0, api_error(403, "FORBIDDEN", "this link has expired"))
+    mock = Mock(*answers)
+    assert mock.client().jobs.load_data(source) == job()
+    assert len(mock.calls) == len(answers)
+
+
 @pytest.mark.parametrize(
     ("source", "answers", "calls"),
     [
         (omitted_job(full_document(0, 1.0), data_url=None), [], 0),
+        (
+            omitted_job(full_document(0, 1.0), data_url_expires_at="2000-01-01T00:00:00.000Z"),
+            [json_response(omitted_job(full_document(0, 1.0))), api_error(403, "FORBIDDEN", "expired")],
+            2,
+        ),
         (
             omitted_job(full_document(0, 1.0), data_url_expires_at="2000-01-01T00:00:00.000Z"),
             [json_response(omitted_job(full_document(0, 1.0), data_url_expires_at="2000-01-01T00:00:00.000Z"))],
@@ -915,6 +947,11 @@ def test_raises_data_unavailable(source: Any, answers: List[Any], calls: int) ->
         (omitted_job(full_document(0, 1.0)), httpx.Response(200, content=iter([b"{" * 6] * 2)), "ran past 10 bytes"),
         (omitted_job(full_document(0, 1.0)), httpx.Response(200, content=b"{" * 11), "announced 11 bytes, over 10"),
         (job(data=None, data_omitted=True, documents=[{"index": "0"}]), None, "malformed documents list"),
+        (
+            omitted_job(full_document(0, 1.0), full_document(0, 1.0)),
+            data_file(full_document(0, 1.0), full_document(0, 1.0)),
+            "lists a document twice",
+        ),
     ],
 )
 def test_refuses_data_that_is_off_host_too_big_or_malformed(source: Any, answer: Any, why: str) -> None:
@@ -1261,6 +1298,24 @@ def test_keeps_url_queries_out_of_api_errors() -> None:
     assert info.value.details == {"file_url": "https://example.com/a.pdf?[redacted]"}
 
 
+def test_keeps_url_userinfo_out_of_errors() -> None:
+    link = "https://user:secret-password@example.com/a.pdf?token=secret-token"
+    escaped = "https:\\/\\/user:secret-password@example.com\\/a.pdf"
+    mock = Mock(
+        api_error(400, "INVALID_REQUEST", f"cannot fetch {link} or https://example.com/@me", file_url=link),
+        httpx.Response(400, text=f"cannot fetch {escaped}"),
+    )
+    client = mock.client()
+    with pytest.raises(ParserkitError) as quoted:
+        client.jobs.get("job_x")
+    clean = "https://[redacted]@example.com/a.pdf?[redacted]"
+    assert quoted.value.message == f"cannot fetch {clean} or https://example.com/@me"
+    assert quoted.value.details == {"file_url": clean}
+    with pytest.raises(ParserkitError) as plain:
+        client.jobs.get("job_x")
+    assert plain.value.message == "the API answered HTTP 400: cannot fetch https:\\/\\/[redacted]@example.com\\/a.pdf"
+
+
 def test_keeps_url_queries_out_of_a_failed_job() -> None:
     failed = job(
         status="failed",
@@ -1292,6 +1347,7 @@ def test_redacts_the_message_of_every_failed_job_returned() -> None:
         json_response(failed),
         json_response({"items": [failed, job()], "next_cursor": None}),
         json_response(failed),
+        json_response({**failed, "mode": "schema_from_sample"}),
     )
     client = mock.client()
 
@@ -1307,6 +1363,11 @@ def test_redacts_the_message_of_every_failed_job_returned() -> None:
         client.jobs.wait("job_0123456789abcdef")
     assert info.value.job["error"] == {"code": "FETCH_FAILED", "message": redacted}
     assert "secret-signature" not in info.value.message
+
+    with pytest.raises(JobFailedError) as sample:
+        client.schemas.from_sample(file_url="https://example.com/a.pdf")
+    assert sample.value.job["error"] == {"code": "FETCH_FAILED", "message": redacted}
+    assert "secret-signature" not in sample.value.message
     assert failed["error"]["message"] == f"cannot fetch {SIGNED}"
 
 
@@ -1375,6 +1436,58 @@ def test_puts_the_request_id_on_failed_jobs_and_downloads() -> None:
     with pytest.raises(ParserkitError) as download:
         client.files.download(output())
     assert download.value.message == "the file host announced 2 bytes for an output of 7 (request_id: req_file)"
+
+
+def test_caps_the_message_before_the_request_id() -> None:
+    longest = "r" * 200
+    mock = Mock(
+        api_error(400, "INVALID_REQUEST", "x" * 2000, headers={"request-id": longest}),
+        api_error(400, "INVALID_REQUEST", "too long", headers={"request-id": "r" * 201}),
+    )
+    client = mock.client()
+    with pytest.raises(ParserkitError) as capped:
+        client.jobs.get("job_0123456789abcdef")
+    assert capped.value.request_id == longest
+    assert capped.value.message == f"{'x' * 1000}... (request_id: {longest})"
+    with pytest.raises(ParserkitError) as refused:
+        client.jobs.get("job_0123456789abcdef")
+    assert refused.value.request_id is None
+    assert refused.value.message == "too long"
+
+
+def test_redacts_request_ids() -> None:
+    leaky = "https://user:pw@files.parserkit.com/f/x?sig=secret-signature"
+    clean = "https://[redacted]@files.parserkit.com/f/x?[redacted]"
+    header = {"request-id": leaky}
+    failed = job(status="failed", error={"code": "CORRUPT_FILE", "message": "damaged"}, data=None)
+    mock = Mock(
+        api_error(404, "NOT_FOUND", "no such job", headers=header),
+        api_error(404, "NOT_FOUND", "no such job", request_id=leaky),
+        httpx.Response(200, text="not json", headers=header),
+        json_response(failed, headers=header),
+        json_response({"error": {**failed["error"], "request_id": leaky}, "job": failed}, 422),
+        httpx.Response(200, content=b"12", headers=header),
+        httpx.Response(200, content=b"not json", headers=header),
+        api_error(404, "NOT_FOUND", "no such job", headers={"request-id": f"req_{API_KEY}"}),
+    )
+    client = mock.client()
+    attempts: List[Callable[[], object]] = [
+        lambda: client.jobs.get("job_0123456789abcdef"),
+        lambda: client.jobs.get("job_0123456789abcdef"),
+        lambda: client.jobs.get("job_0123456789abcdef"),
+        lambda: client.jobs.wait("job_0123456789abcdef"),
+        lambda: client.parse(file_url="https://example.com/a.pdf", preset="invoice"),
+        lambda: client.files.download(output()),
+        lambda: client.jobs.load_data(omitted_job(full_document(0, 1.0))),
+    ]
+    for attempt in attempts:
+        with pytest.raises(ParserkitError) as info:
+            attempt()
+        assert (info.value.request_id, info.value.message[-len(clean) - 14 :]) == (clean, f"(request_id: {clean})")
+    with pytest.raises(ParserkitError) as keyed:
+        client.jobs.get("job_0123456789abcdef")
+    assert keyed.value.request_id == "req_[redacted]"
+    assert API_KEY not in keyed.value.message
 
 
 def test_redacts_long_answers_in_linear_time() -> None:

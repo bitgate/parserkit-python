@@ -27,6 +27,7 @@ from typing import (
     Iterator,
     List,
     Literal,
+    Mapping,
     Optional,
     Tuple,
     TypeVar,
@@ -69,18 +70,20 @@ MAX_RETRY_AFTER_S = 60
 MAX_CAUSE_CHARS = 500
 POLL_GAP_S = 2.0
 EXPIRY_MARGIN_S = 30.0
+MAX_SAFE_INTEGER = 2**53 - 1
 CHUNK_BYTES = 1 << 20
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 RetryPolicy = Literal["transient", "refusal"]
 """transient: retry 408, 429, 5xx (not 501) and network failures. refusal: retry only 429, for calls the API cannot deduplicate."""
 
-# The optional query group keeps matching linear: a run without a query matches as is instead of backtracking
-_URL_QUERY = re.compile(r"(https?:(?:\\?/){2}[^\s?#\"'<>]+)([?#][^\s\"'<>]*)?", re.IGNORECASE)
+# Everything after the scheme is optional, so a match never backtracks past one authority and stays linear
+_URL_PARTS = re.compile(r"(https?:(?:\\?/){2})([^\s/\\?#\"'<>]*@)?([^\s?#\"'<>]*)([?#][^\s\"'<>]*)?", re.IGNORECASE)
 
 
-def _strip_query(match: re.Match[str]) -> str:
-    return match.group(0) if match.group(2) is None else f"{match.group(1)}?[redacted]"
+def _redact_url(match: re.Match[str]) -> str:
+    scheme, userinfo, rest, query = match.groups()
+    return f"{scheme}{'' if userinfo is None else '[redacted]@'}{rest}{'' if query is None else '?[redacted]'}"
 
 
 class _Omit:
@@ -108,7 +111,12 @@ class Config:
     api_key: str = field(repr=False)
 
     def redact(self, text: str) -> str:
-        return _URL_QUERY.sub(_strip_query, text.replace(self.api_key, "[redacted]"))
+        return _URL_PARTS.sub(_redact_url, text.replace(self.api_key, "[redacted]"))
+
+    def request_id(self, headers: Mapping[str, str], body: object = None) -> Optional[str]:
+        """The answer's request id, redacted like any other text it carries."""
+        found = request_id_of(headers, body)
+        return None if found is None else self.redact(found)
 
     def redact_json(self, value: Any) -> Any:
         if isinstance(value, str):
@@ -319,10 +327,7 @@ class Reply:
     headers: httpx.Headers
     body: Any
     response: Optional[httpx.Response] = None
-
-    @property
-    def request_id(self) -> Optional[str]:
-        return request_id_of(self.headers)
+    request_id: Optional[str] = None
 
 
 def build_request(config: Config, call: Call, asynchronous: bool) -> httpx.Request:
@@ -472,7 +477,7 @@ def request_flow(config: Config, call: Call) -> Flow[Reply]:
         if not isinstance(result, Received):
             raise TypeError("a Send effect must be answered with a Received")
         status = result.status
-        request_id = request_id_of(result.headers)
+        request_id = config.request_id(result.headers)
 
         # Redirects are never followed: the key must not travel, and a signed link must not leave the file host
         if 300 <= status < 400:
@@ -483,7 +488,7 @@ def request_flow(config: Config, call: Call) -> Flow[Reply]:
                 request_id=request_id,
             )
         if result.response is not None:
-            return Reply(status, result.headers, None, result.response)
+            return Reply(status, result.headers, None, result.response, request_id)
         if result.bad_length:
             raise ParserkitError(
                 "INVALID_RESPONSE",
@@ -511,16 +516,17 @@ def request_flow(config: Config, call: Call) -> Flow[Reply]:
                     status=status,
                     request_id=request_id,
                 )
-            return Reply(status, result.headers, body)
+            return Reply(status, result.headers, body, request_id=request_id)
         if is_job_answer(body):
-            return Reply(status, result.headers, body)
+            return Reply(status, result.headers, body, request_id=config.request_id(result.headers, body))
 
         # An error quoting a signed link or any other URL keeps its path but loses the query
         try:
             quoted = None if body is _NOT_JSON else config.redact_json(body)
         except RecursionError:
             quoted = None
-        error = error_from_response(status, result.headers, quoted, config.redact(text))
+        request_id = config.request_id(result.headers, quoted)
+        error = error_from_response(status, result.headers, quoted, config.redact(text), request_id)
         if not can_retry or not (_retryable(status, call.retry) or error.code in call.retry_codes):
             raise error
         delay = _retry_delay(error.retry_after, attempt)
@@ -681,7 +687,7 @@ def create_upload_flow(
 
 
 def is_count(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_SAFE_INTEGER
 
 
 def _upload_of(upload: object, request_id: Optional[str] = None) -> Upload:
@@ -930,7 +936,7 @@ class DownloadMeter:
         self.limit = config.max_download_bytes if opened.expected is None else opened.expected
         self.size = 0
         headers = opened.response.headers
-        self.request_id = request_id_of(headers)
+        self.request_id = config.request_id(headers)
         declared = headers.get("content-length")
         if declared is None:
             return
@@ -978,11 +984,17 @@ def _document_indexes(job: Job) -> List[int]:
         isinstance(document, dict) and is_count(document.get("index")) for document in documents
     ):
         raise ParserkitError("INVALID_RESPONSE", f"job {job.get('id')} has a malformed documents list")
-    return [document["index"] for document in documents]
+    indexes = [document["index"] for document in documents]
+    if len(set(indexes)) != len(indexes):
+        raise ParserkitError("INVALID_RESPONSE", f"job {job.get('id')} lists a document twice")
+    return indexes
 
 
-def open_data_flow(config: Config, job: Job, options: Options) -> Flow[Tuple[Job, Opened]]:
-    """Opens the data_url of a job whose data was omitted, refreshing the job through jobs.get once if it expired."""
+def open_data_flow(config: Config, job: Job, options: Options) -> Flow[Tuple[Job, Optional[Opened]]]:
+    """Opens the data_url of a job whose data was omitted, refreshing the job through jobs.get once if it expired.
+
+    Nothing is opened when the refreshed job came back with its data inline.
+    """
     job_id = job.get("id")
     if not isinstance(job_id, str):
         raise ParserkitError("INVALID_RESPONSE", "the job has no id")
@@ -1003,6 +1015,8 @@ def open_data_flow(config: Config, job: Job, options: Options) -> Flow[Tuple[Job
                 return current, Opened(reply.response, None)
         if margin:
             current = yield from get_job_flow(config, job_id, 0, options)
+            if current.get("data_omitted") is not True:
+                return current, None
     raise ParserkitError("DATA_UNAVAILABLE", f"the data_url of job {job_id} is still expired after a refresh")
 
 
@@ -1046,21 +1060,23 @@ def open_output_flow(
     name: Optional[str],
     options: Options,
 ) -> Flow[Opened]:
+    check_output(config, source, name)
     output = _output_from(source, name)
     if "outputs" not in source:
         return (yield from _fetch_output(config, output, options))
 
-    # An expired link is refreshed through jobs.get once
+    # A link is refreshed through jobs.get once: before use when it expires, else when the file host rejects it
     job = cast(JobSummary, source)
     output_name = output["name"]
     if not isinstance(job.get("id"), str):
         raise ParserkitError("INVALID_RESPONSE", "the job has no id")
-    if _expires_soon(output.get("expires_at")):
+    expired = _expires_soon(output.get("expires_at"))
+    if expired:
         output = output_of((yield from get_job_flow(config, job["id"], 0, options)), output_name)
     try:
         return (yield from _fetch_output(config, output, options))
     except ParserkitError as error:
-        if error.status != 403:
+        if error.status != 403 or expired:
             raise
     output = output_of((yield from get_job_flow(config, job["id"], 0, options)), output_name)
     return (yield from _fetch_output(config, output, options))
