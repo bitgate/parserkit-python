@@ -98,11 +98,19 @@ def test_allows_plain_http_on_loopback() -> None:
         {"max_retries": -1},
         {"max_retries": 1.5},
         {"max_retries": True},
+        {"max_retries": 11},
     ],
 )
 def test_validates_timeout_and_retries(options: Any) -> None:
     with pytest.raises(ValueError):
         Mock().client(**options)
+
+
+def test_caps_retries_at_ten() -> None:
+    client = Mock(json_response(job())).client(max_retries=10)
+    with pytest.raises(ValueError):
+        client.jobs.get("job_x", max_retries=11)
+    client.jobs.get("job_x", max_retries=10)
 
 
 def test_parses_a_file_as_multipart_with_the_file_last() -> None:

@@ -55,6 +55,9 @@ MULTIPART_MAX_BYTES = 25_000_000
 MAX_RESPONSE_BYTES = 10_000_000
 """The most the SDK reads of a JSON answer."""
 
+MAX_RETRIES = 10
+"""The most retries a client or a single call may ask for."""
+
 MAX_WAIT_S = 60
 MAX_RETRY_AFTER_S = 60
 MAX_CAUSE_CHARS = 500
@@ -109,8 +112,8 @@ def check_timeout(value: object, name: str = "timeout") -> float:
 
 
 def check_retries(value: object, name: str = "max_retries") -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{name} must be a whole number, 0 or more")
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_RETRIES:
+        raise ValueError(f"{name} must be a whole number from 0 to {MAX_RETRIES}")
     return value
 
 
