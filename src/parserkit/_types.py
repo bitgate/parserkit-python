@@ -306,8 +306,7 @@ class Upload(TypedDict):
 class UploadedFile(TypedDict):
     upload_id: str
     bytes: int
-    #: None when the answer to the PUT was lost and a retry found the link already used.
-    sha256: Optional[str]
+    sha256: str
 
 
 class Schema(TypedDict):

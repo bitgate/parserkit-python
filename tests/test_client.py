@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import logging
 import math
@@ -382,23 +383,58 @@ def test_refuses_a_file_that_changes_while_it_uploads(monkeypatch: pytest.Monkey
     assert [call.url for call in mock.calls] == ["https://api.parserkit.com/v1/uploads"]
 
 
-def test_counts_a_409_on_a_put_as_delivered_only_after_a_lost_reply() -> None:
-    lost = Mock(
-        httpx.ConnectError("reset"), api_error(409, "CONFLICT", "this upload link was already used or has expired")
-    )
+SHA_12345 = hashlib.sha256(b"12345").hexdigest()
+
+
+def already_received(sha256: str) -> httpx.Response:
+    return api_error(409, "UPLOAD_ALREADY_RECEIVED", "this upload link already received a file", bytes=5, sha256=sha256)
+
+
+def test_counts_an_upload_already_received_as_delivered_only_when_its_sha256_matches() -> None:
+    lost = Mock(httpx.ConnectError("reset"), already_received(SHA_12345))
     assert lost.client().uploads.send(UPLOAD, b"12345") == {
         "upload_id": UPLOAD["upload_id"],
         "bytes": 5,
-        "sha256": None,
+        "sha256": SHA_12345,
     }
 
-    answered = Mock(
-        api_error(500, "INTERNAL", "boom"),
-        api_error(409, "CONFLICT", "this upload link was already used or has expired"),
-    )
+    other = Mock(httpx.ConnectError("reset"), already_received(hashlib.sha256(b"54321").hexdigest()))
     with pytest.raises(ParserkitError) as info:
-        answered.client().uploads.send(UPLOAD, b"12345")
-    assert info.value.code == "CONFLICT"
+        other.client().uploads.send(UPLOAD, b"12345")
+    assert info.value.code == "UPLOAD_ALREADY_RECEIVED"
+    assert info.value.status == 409
+    assert len(other.calls) == 2
+
+
+def test_hashes_a_file_while_it_streams(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(_flow, "CHUNK_BYTES", 2)
+    path = tmp_path / "scan.pdf"
+    path.write_bytes(b"12345")
+
+    def read_again(self: Path) -> bytes:
+        raise AssertionError("read the file again")
+
+    monkeypatch.setattr(Path, "read_bytes", read_again)
+    mock = Mock(httpx.ConnectError("reset"), already_received(SHA_12345.upper()))
+    assert mock.client().uploads.send(UPLOAD, path)["sha256"] == SHA_12345
+
+
+def test_retries_an_upload_while_another_put_is_in_flight(clock: Clock) -> None:
+    mock = Mock(
+        api_error(409, "CONFLICT", "another upload to this link is in progress"),
+        json_response({"upload_id": UPLOAD["upload_id"], "bytes": 5, "sha256": SHA_12345}),
+    )
+    assert mock.client().uploads.send(UPLOAD, b"12345")["sha256"] == SHA_12345
+    assert [call.method for call in mock.calls] == ["PUT", "PUT"]
+    assert len(clock.sleeps) == 1
+
+
+def test_raises_an_expired_upload_link_without_retrying() -> None:
+    mock = Mock(api_error(410, "UPLOAD_EXPIRED", "this upload link has expired"))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().uploads.send(UPLOAD, b"12345")
+    assert info.value.code == "UPLOAD_EXPIRED"
+    assert len(mock.calls) == 1
 
 
 def test_checks_the_upload_link_before_sending() -> None:
@@ -1193,6 +1229,48 @@ def test_passes_through_values_it_does_not_know_yet() -> None:
     client = mock.client()
     assert client.jobs.get("job_0123456789abcdef") == unknown
     assert client.jobs.wait("job_0123456789abcdef") == unknown
+
+
+def test_ends_error_messages_with_the_request_id() -> None:
+    mock = Mock(
+        api_error(404, "NOT_FOUND", "no such job", headers={"request-id": "req_header"}, request_id="req_body"),
+        api_error(404, "NOT_FOUND", "no such job", request_id="req_body"),
+        api_error(404, "NOT_FOUND", "no such job", headers={"request-id": "not one"}, request_id="req_body"),
+        httpx.Response(404, text="not found", headers={"request-id": " req_plain "}),
+        httpx.Response(200, text="not json", headers={"request-id": "req_text"}),
+        api_error(404, "NOT_FOUND", "no such job"),
+    )
+    client = mock.client()
+    seen: List[Tuple[Optional[str], str]] = []
+    for _ in range(6):
+        with pytest.raises(ParserkitError) as info:
+            client.jobs.get("job_0123456789abcdef")
+        seen.append((info.value.request_id, info.value.message))
+    assert seen == [
+        ("req_header", "no such job (request_id: req_header)"),
+        ("req_body", "no such job (request_id: req_body)"),
+        ("req_body", "no such job (request_id: req_body)"),
+        ("req_plain", "the API answered HTTP 404: not found (request_id: req_plain)"),
+        ("req_text", "the API answered with a body that is not JSON (request_id: req_text)"),
+        (None, "no such job"),
+    ]
+    assert str(info.value) == "NOT_FOUND: no such job"
+
+
+def test_puts_the_request_id_on_failed_jobs_and_downloads() -> None:
+    failed = job(status="failed", error={"code": "CORRUPT_FILE", "message": "damaged"}, data=None)
+    mock = Mock(
+        json_response(failed, headers={"request-id": "req_poll"}),
+        httpx.Response(200, content=b"12", headers={"request-id": "req_file"}),
+    )
+    client = mock.client()
+    with pytest.raises(JobFailedError) as failure:
+        client.jobs.wait("job_0123456789abcdef")
+    assert failure.value.request_id == "req_poll"
+    assert failure.value.message == "damaged (request_id: req_poll)"
+    with pytest.raises(ParserkitError) as download:
+        client.files.download(output())
+    assert download.value.message == "the file host announced 2 bytes for an output of 7 (request_id: req_file)"
 
 
 def test_redacts_long_answers_in_linear_time() -> None:

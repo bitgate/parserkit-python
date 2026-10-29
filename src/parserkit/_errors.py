@@ -23,6 +23,8 @@ ApiErrorCode = Literal[
     "METHOD_NOT_ALLOWED",
     "IDEMPOTENCY_CONFLICT",
     "CONFLICT",
+    "UPLOAD_ALREADY_RECEIVED",
+    "UPLOAD_EXPIRED",
     "FILE_TOO_LARGE",
     "UNSUPPORTED_FORMAT",
     "PASSWORD_REQUIRED",
@@ -65,6 +67,7 @@ ClientErrorCode = Literal[
     "WAIT_TIMEOUT",
     "INVALID_SIGNATURE",
     "INVALID_RESPONSE",
+    "DATA_UNAVAILABLE",
 ]
 """Codes the SDK raises itself."""
 
@@ -118,7 +121,7 @@ class ParserkitError(Exception):
     message: str
     status: Optional[int]
     request_id: Optional[str]
-    """Set on INTERNAL errors; quote it to support."""
+    """The Request-Id of the answer behind the error, also at the end of the message; quote it to support."""
     issues: List[Issue]
     """Field problems on INVALID_REQUEST and INVALID_SCHEMA."""
     retry_after: Optional[int]
@@ -138,11 +141,13 @@ class ParserkitError(Exception):
         details: Optional[Dict[str, Any]] = None,
     ) -> None:
         message = _cap(message, MAX_MESSAGE_CHARS)
+        self.request_id = None if request_id is None else _cap(request_id, 200)
+        if self.request_id is not None:
+            message = f"{message} (request_id: {self.request_id})"
         super().__init__(message)
         self.code = _cap(code, 100)
         self.message = message
         self.status = status
-        self.request_id = None if request_id is None else _cap(request_id, 200)
         self.issues = [
             {"path": _cap(issue["path"], MAX_MESSAGE_CHARS), "message": _cap(issue["message"], MAX_MESSAGE_CHARS)}
             for issue in (issues or [])[:MAX_ISSUES]
@@ -174,7 +179,7 @@ class JobFailedError(ParserkitError):
 
     job: Job
 
-    def __init__(self, job: Job, status: Optional[int] = None) -> None:
+    def __init__(self, job: Job, status: Optional[int] = None, request_id: Optional[str] = None) -> None:
         error: Any = job.get("error")
         if error is None:
             error = {"code": "INTERNAL", "message": f"job {job['id']} failed"}
@@ -182,7 +187,12 @@ class JobFailedError(ParserkitError):
             isinstance(error, dict) and isinstance(error.get("code"), str) and isinstance(error.get("message"), str)
         ):
             error = {"code": "INVALID_RESPONSE", "message": f"job {job['id']} failed with a malformed error"}
-        super().__init__(error["code"], error["message"], status=status or JOB_ERROR_STATUS.get(error["code"], 500))
+        super().__init__(
+            error["code"],
+            error["message"],
+            status=status or JOB_ERROR_STATUS.get(error["code"], 500),
+            request_id=request_id,
+        )
         self.job = job
 
 
@@ -202,6 +212,17 @@ class WebhookVerificationError(ParserkitError):
 
 
 _COUNT = re.compile(r"[0-9]{1,15}")
+_REQUEST_ID = re.compile(r"[\x21-\x7e]{1,200}")
+
+
+def request_id_of(headers: Mapping[str, str], body: object = None) -> Optional[str]:
+    """The Request-Id header, or the error body's request_id when the header is missing or malformed."""
+    header = headers.get("request-id", "").strip()
+    if _REQUEST_ID.fullmatch(header):
+        return header
+    error = body.get("error") if isinstance(body, dict) else None
+    quoted = error.get("request_id") if isinstance(error, dict) else None
+    return quoted if isinstance(quoted, str) and _REQUEST_ID.fullmatch(quoted) else None
 
 
 def parse_count(value: str) -> Optional[int]:
@@ -235,16 +256,16 @@ def _issues(value: object) -> List[Issue]:
 
 def error_from_response(status: int, headers: Mapping[str, str], body: object, text: str) -> ParserkitError:
     retry_after = parse_retry_after(headers.get("retry-after"))
+    request_id = request_id_of(headers, body)
     error = body.get("error") if isinstance(body, dict) else None
 
     if isinstance(error, dict) and isinstance(error.get("code"), str) and isinstance(error.get("message"), str):
         details = {key: value for key, value in error.items() if key not in ("code", "message", "issues", "request_id")}
-        request_id = error.get("request_id")
         return ParserkitError(
             error["code"],
             error["message"],
             status=status,
-            request_id=request_id if isinstance(request_id, str) else None,
+            request_id=request_id,
             issues=_issues(error.get("issues")),
             retry_after=retry_after,
             details=details,
@@ -254,5 +275,9 @@ def error_from_response(status: int, headers: Mapping[str, str], body: object, t
     snippet = text.strip()
     readable = f": {snippet[:200]}" if snippet and not snippet.startswith("<") else ""
     return ParserkitError(
-        f"HTTP_{status}", f"the API answered HTTP {status}{readable}", status=status, retry_after=retry_after
+        f"HTTP_{status}",
+        f"the API answered HTTP {status}{readable}",
+        status=status,
+        request_id=request_id,
+        retry_after=retry_after,
     )

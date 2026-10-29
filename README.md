@@ -113,7 +113,7 @@ job = client.parse(
 
 ## Files and uploads
 
-`file` takes a path (`str` or `pathlib.Path`), `bytes`, or a file opened in binary mode. Files up to 25 MB (25,000,000 bytes) go straight into the request. Bigger files are sent to a signed upload link first; `parse` does this for you, streaming from disk when you pass a path. The API takes up to 100 MB (100,000,000 bytes) per file and answers `INVALID_REQUEST` for a bigger upload. Your key's daily upload allowance also applies; past it the API answers `RATE_LIMITED` with a `Retry-After` until midnight UTC.
+`file` takes a path (`str` or `pathlib.Path`), `bytes`, or a file opened in binary mode. Files up to 25 MB (25,000,000 bytes) go straight into the request. Bigger files are sent to a signed upload link first; `parse` does this for you, streaming from disk when you pass a path. The API takes up to 100 MB (100,000,000 bytes) per file and answers 413 `FILE_TOO_LARGE` for a bigger upload. Your key's daily upload allowance also applies; past it the API answers `RATE_LIMITED` with a `Retry-After` until midnight UTC.
 
 ```python
 job = client.parse("scan.tiff", preset="generic_table")
@@ -125,6 +125,8 @@ To upload once and parse later:
 uploaded = client.uploads.upload("archive.zip")
 job = client.parse(upload_id=uploaded["upload_id"], preset="invoice")
 ```
+
+An upload link takes one file. If it already holds one (409 `UPLOAD_ALREADY_RECEIVED`, say after a lost answer), the upload counts as done only when the file's sha256 matches what was sent; otherwise that error is raised. A link still busy with another PUT (409 `CONFLICT`) is retried with backoff, and an expired link (410 `UPLOAD_EXPIRED`) is raised at once.
 
 ## Waiting and jobs
 
@@ -258,7 +260,7 @@ client.vault.passwords.create(label="Bank statements", password="s3cret")
 
 ## Errors and retries
 
-Every error is a `ParserkitError` with `code`, `message`, `status` (`None` when no HTTP answer came back) and `request_id` (set on `INTERNAL` errors; quote it to support).
+Every error is a `ParserkitError` with `code`, `message`, `status` (`None` when no HTTP answer came back) and `request_id` (the answer's `Request-Id`, also at the end of the message; quote it to support).
 
 ```python
 from parserkit import JobFailedError, ParserkitError
