@@ -152,7 +152,7 @@ data = client.files.download_json(job) if job.get("data_omitted") else job["data
 Outputs (`output.json`, `output.xlsx`, `output.csv`, `quickbooks.csv`, `xero.csv`) come as signed links. Treat them like secrets.
 
 ```python
-data = client.files.download(job, "output.xlsx")
+data = client.files.download(job, "output.xlsx")  # a bytearray
 client.files.download_to(job, "exports/xero.csv", name="xero.csv")
 ```
 

@@ -4,7 +4,7 @@ import asyncio
 import os
 import stat
 from pathlib import Path
-from typing import Any, Awaitable, Iterator, List, TypeVar
+from typing import Any, Awaitable, Iterator, List, TypeVar, cast
 
 import httpx
 import pytest
@@ -174,6 +174,16 @@ def test_refuses_an_output_listed_over_max_download_bytes(tmp_path: Path) -> Non
         run(client.files.download_to(output(), tmp_path / "out.json"))
     assert saved.value.details == {"bytes": 7, "max_download_bytes": 6}
     assert mock.calls == []
+
+
+def test_downloads_into_a_bytearray() -> None:
+    mock = Mock(httpx.Response(200, stream=Chunks(b"1234", b"567")), httpx.Response(200, stream=Chunks(b"12", b"3")))
+    client = mock.async_client()
+    assert run(client.files.download(output())) == bytearray(b"1234567")
+    unsized = {key: value for key, value in output().items() if key != "bytes"}
+    data = run(client.files.download(cast(Any, unsized)))
+    assert isinstance(data, bytearray)
+    assert data == b"123"
 
 
 def test_fetches_omitted_data_from_output_json() -> None:

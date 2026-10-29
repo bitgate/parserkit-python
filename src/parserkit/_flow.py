@@ -901,12 +901,24 @@ class DownloadMeter:
             raise ParserkitError("INVALID_RESPONSE", f"the download ran past {self.limit} bytes")
         return chunk
 
+    def buffer(self) -> bytearray:
+        """Room for the whole download when its size is known, so every byte is copied once."""
+        return bytearray(self.expected or 0)
+
+    def fill(self, buffer: bytearray, chunk: bytes) -> None:
+        start = self.size
+        self.count(chunk)
+        if self.expected is None:
+            buffer.extend(chunk)
+        else:
+            buffer[start : self.size] = chunk
+
     def finish(self) -> None:
         if self.expected is not None and self.size != self.expected:
             raise ParserkitError("INVALID_RESPONSE", f"the download ended after {self.size} of {self.expected} bytes")
 
 
-def parse_output_json(data: bytes) -> Any:
+def parse_output_json(data: Union[bytes, bytearray]) -> Any:
     try:
         return json.loads(data)
     except (ValueError, RecursionError):

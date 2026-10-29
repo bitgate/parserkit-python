@@ -285,6 +285,44 @@ def _partial_of(target: Path) -> Path:
     return target.parent / f".{target.name}.{secrets.token_hex(8)}.part"
 
 
+def _read_all(config: Config, opened: _flow.Opened) -> bytearray:
+    response = opened.response
+    failure: Optional[httpx.RequestError] = None
+    try:
+        meter = _flow.DownloadMeter(config, opened)
+        data = meter.buffer()
+        try:
+            for chunk in response.iter_bytes():
+                meter.fill(data, chunk)
+        except httpx.RequestError as caught:
+            failure = caught
+        else:
+            meter.finish()
+            return data
+    finally:
+        response.close()
+    raise _flow.network_error(config, failure, str(response.request.url))
+
+
+async def _aread_all(config: Config, opened: _flow.Opened) -> bytearray:
+    response = opened.response
+    failure: Optional[httpx.RequestError] = None
+    try:
+        meter = _flow.DownloadMeter(config, opened)
+        data = meter.buffer()
+        try:
+            async for chunk in response.aiter_bytes():
+                meter.fill(data, chunk)
+        except httpx.RequestError as caught:
+            failure = caught
+        else:
+            meter.finish()
+            return data
+    finally:
+        await response.aclose()
+    raise _flow.network_error(config, failure, str(response.request.url))
+
+
 def _open_private(path: Path) -> BinaryIO:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     return os.fdopen(fd, "wb")
@@ -685,27 +723,12 @@ class Files:
         *,
         timeout: Optional[float] = None,
         max_retries: Optional[int] = None,
-    ) -> bytes:
-        """Fetches an output as bytes: pass an output, or a job and the output name. Expired links are refreshed once."""
+    ) -> bytearray:
+        """Fetches an output into a bytearray: pass an output, or a job and the output name. Expired links are refreshed once."""
         opened = self._driver.run(
             _flow.open_output_flow(self._config, source, name, _flow.options_of(timeout, max_retries))
         )
-        response = opened.response
-        failure: Optional[httpx.RequestError] = None
-        try:
-            meter = _flow.DownloadMeter(self._config, opened)
-            chunks: List[bytes] = []
-            try:
-                for chunk in response.iter_bytes():
-                    chunks.append(meter.count(chunk))
-            except httpx.RequestError as caught:
-                failure = caught
-            else:
-                meter.finish()
-                return b"".join(chunks)
-        finally:
-            response.close()
-        raise _flow.network_error(self._config, failure, str(response.request.url))
+        return _read_all(self._config, opened)
 
     def download_json(
         self,
@@ -1281,27 +1304,12 @@ class AsyncFiles:
         *,
         timeout: Optional[float] = None,
         max_retries: Optional[int] = None,
-    ) -> bytes:
-        """Fetches an output as bytes: pass an output, or a job and the output name. Expired links are refreshed once."""
+    ) -> bytearray:
+        """Fetches an output into a bytearray: pass an output, or a job and the output name. Expired links are refreshed once."""
         opened = await self._driver.run(
             _flow.open_output_flow(self._config, source, name, _flow.options_of(timeout, max_retries))
         )
-        response = opened.response
-        failure: Optional[httpx.RequestError] = None
-        try:
-            meter = _flow.DownloadMeter(self._config, opened)
-            chunks: List[bytes] = []
-            try:
-                async for chunk in response.aiter_bytes():
-                    chunks.append(meter.count(chunk))
-            except httpx.RequestError as caught:
-                failure = caught
-            else:
-                meter.finish()
-                return b"".join(chunks)
-        finally:
-            await response.aclose()
-        raise _flow.network_error(self._config, failure, str(response.request.url))
+        return await _aread_all(self._config, opened)
 
     async def download_json(
         self,

@@ -8,6 +8,7 @@ import os
 import re
 import stat
 import time
+import tracemalloc
 from pathlib import Path
 from typing import Any, Callable, Iterator, List, Optional, Tuple, cast
 
@@ -628,6 +629,22 @@ def test_holds_a_download_to_the_size_its_output_lists(answer: httpx.Response, w
         client.files.download(output())
     assert info.value.code == "INVALID_RESPONSE"
     assert why in info.value.message
+
+
+def test_downloads_into_one_buffer_of_the_listed_size() -> None:
+    size = 8_000_000
+    piece = b"x" * 64_000
+    mock = Mock(httpx.Response(200, content=(bytes(bytearray(piece)) for _ in range(size // len(piece)))))
+    client = mock.client()
+    tracemalloc.start()
+    try:
+        data = client.files.download(output(bytes=size))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert isinstance(data, bytearray)
+    assert len(data) == size
+    assert peak < size * 1.5
 
 
 def test_stops_reading_a_download_past_its_size() -> None:
