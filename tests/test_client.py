@@ -5,7 +5,7 @@ import math
 import os
 import re
 from pathlib import Path
-from typing import Any, Callable, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Iterator, List, Optional, Tuple, cast
 
 import httpx
 import pytest
@@ -24,7 +24,7 @@ from parserkit import (
     _flow,
     default_file_hosts,
 )
-from parserkit._errors import parse_retry_after
+from parserkit._errors import error_from_response, parse_retry_after
 
 KEY_PATTERN = re.compile(r"^[\x21-\x7e]{1,255}$")
 UPLOAD: Any = {
@@ -402,6 +402,108 @@ def test_checks_the_upload_link_before_sending() -> None:
         client.uploads.send(small, b"123")
     assert too_big.value.code == "FILE_TOO_LARGE"
     assert mock.calls == []
+
+
+@pytest.mark.parametrize(
+    "upload",
+    [
+        None,
+        "upl_x",
+        {key: value for key, value in UPLOAD.items() if key != "url"},
+        {key: value for key, value in UPLOAD.items() if key != "upload_id"},
+        {**UPLOAD, "url": None},
+        {**UPLOAD, "upload_id": 5},
+        {**UPLOAD, "max_bytes": "5"},
+        {**UPLOAD, "max_bytes": True},
+        {**UPLOAD, "max_bytes": None},
+    ],
+)
+def test_refuses_a_malformed_upload_link(upload: Any) -> None:
+    mock = Mock()
+    with pytest.raises(ParserkitError) as info:
+        mock.client().uploads.send(upload, b"1")
+    assert info.value.code == "INVALID_RESPONSE"
+    assert mock.calls == []
+
+
+def test_refuses_a_malformed_upload_link_from_the_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_flow, "MULTIPART_MAX_BYTES", 3)
+    mock = Mock(json_response({key: value for key, value in UPLOAD.items() if key != "url"}, 201))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().parse(b"12345", preset="invoice")
+    assert info.value.code == "INVALID_RESPONSE"
+    assert len(mock.calls) == 1
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(200), json_response({"bytes": 5}), json_response(["upl_x"])])
+def test_refuses_an_upload_answer_without_an_upload_id(answer: httpx.Response) -> None:
+    with pytest.raises(ParserkitError) as info:
+        Mock(answer).client().uploads.send(UPLOAD, b"12345")
+    assert info.value.code == "INVALID_RESPONSE"
+
+
+@pytest.mark.parametrize(
+    "outputs",
+    [None, "output.json", [None], [{"name": 1, "url": "https://files.parserkit.com/f/x"}], [{"name": "output.json"}]],
+)
+def test_refuses_malformed_outputs(outputs: Any) -> None:
+    mock = Mock()
+    with pytest.raises(ParserkitError) as info:
+        mock.client().files.download(job(outputs=outputs), "output.json")
+    assert info.value.code == "INVALID_RESPONSE"
+    assert mock.calls == []
+
+
+@pytest.mark.parametrize("entry", [{"name": "output.json"}, output(url=None), output(url=5)])
+def test_refuses_an_output_without_a_url(entry: Any) -> None:
+    with pytest.raises(ParserkitError) as info:
+        Mock().client().files.download(entry)
+    assert info.value.code == "INVALID_RESPONSE"
+
+
+def test_refuses_a_link_that_is_not_a_string() -> None:
+    client = Mock().client()
+    with pytest.raises(ParserkitError) as info:
+        _flow.check_link(client._config, cast(Any, None))
+    assert info.value.code == "INVALID_RESPONSE"
+
+
+def test_refuses_a_job_without_an_id() -> None:
+    mock = Mock()
+    client = mock.client()
+    with pytest.raises(ParserkitError) as waited:
+        client.jobs.wait(cast(Any, {"status": "running"}))
+    assert waited.value.code == "INVALID_RESPONSE"
+    stale = {key: value for key, value in job(outputs=[output(expires_at="2001-01-01T00:00:00.000Z")]).items()}
+    del stale["id"]
+    with pytest.raises(ParserkitError) as downloaded:
+        client.files.download(cast(Any, stale), "output.json")
+    assert downloaded.value.code == "INVALID_RESPONSE"
+    assert mock.calls == []
+
+
+@pytest.mark.parametrize("error", ["boom", [], {}, {"code": 5, "message": "x"}, {"code": "INTERNAL"}])
+def test_raises_job_failed_for_a_malformed_job_error(error: Any) -> None:
+    mock = Mock(json_response(job(status="failed", error=error)))
+    with pytest.raises(JobFailedError) as info:
+        mock.client().parse(file_url="https://example.com/a.pdf", preset="invoice")
+    assert info.value.code == "INVALID_RESPONSE"
+    assert info.value.job["status"] == "failed"
+
+
+def test_refuses_json_nested_too_deep() -> None:
+    mock = Mock(httpx.Response(200, content=b"[" * 100_000 + b"]" * 100_000))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().jobs.get("job_x")
+    assert info.value.code == "INVALID_RESPONSE"
+
+
+def test_drops_details_too_deep_to_measure() -> None:
+    deep: Any = []
+    for _ in range(100_000):
+        deep = [deep]
+    body = {"error": {"code": "INVALID_REQUEST", "message": "bad", "deep": deep}}
+    assert error_from_response(400, httpx.Headers(), body, "").details == {}
 
 
 @pytest.mark.parametrize(

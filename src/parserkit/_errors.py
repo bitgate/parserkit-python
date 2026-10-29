@@ -107,7 +107,7 @@ def _cap(text: str, limit: int) -> str:
 def _cap_details(details: Dict[str, Any]) -> Dict[str, Any]:
     try:
         return details if len(json.dumps(details)) <= MAX_DETAILS_CHARS else {}
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return {}
 
 
@@ -175,7 +175,13 @@ class JobFailedError(ParserkitError):
     job: Job
 
     def __init__(self, job: Job, status: Optional[int] = None) -> None:
-        error = job.get("error") or {"code": "INTERNAL", "message": f"job {job['id']} failed"}
+        error: Any = job.get("error")
+        if error is None:
+            error = {"code": "INTERNAL", "message": f"job {job['id']} failed"}
+        elif not (
+            isinstance(error, dict) and isinstance(error.get("code"), str) and isinstance(error.get("message"), str)
+        ):
+            error = {"code": "INVALID_RESPONSE", "message": f"job {job['id']} failed with a malformed error"}
         super().__init__(error["code"], error["message"], status=status or JOB_ERROR_STATUS.get(error["code"], 500))
         self.job = job
 

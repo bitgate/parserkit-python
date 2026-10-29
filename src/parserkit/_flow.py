@@ -322,7 +322,7 @@ def _parse_json(text: str) -> Any:
         return None
     try:
         return json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return _NOT_JSON
 
 
@@ -374,7 +374,7 @@ def check_link(config: Config, link: str) -> None:
 
     try:
         url = httpx.URL(link)
-    except httpx.InvalidURL:
+    except (httpx.InvalidURL, TypeError):
         raise refuse("is not a valid URL") from None
     plain_loopback = url.scheme == "http" and config.local and url.host in LOOPBACK_HOSTS
     if url.scheme != "https" and not plain_loopback:
@@ -611,10 +611,26 @@ def create_upload_flow(
             options=options,
         ),
     )
-    return cast(Upload, reply.body)
+    return _upload_of(reply.body)
+
+
+def is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _upload_of(upload: object) -> Upload:
+    if (
+        not isinstance(upload, dict)
+        or not isinstance(upload.get("upload_id"), str)
+        or not isinstance(upload.get("url"), str)
+        or not is_count(upload.get("max_bytes"))
+    ):
+        raise ParserkitError("INVALID_RESPONSE", "the upload link lacks a valid upload_id, url or max_bytes")
+    return cast(Upload, upload)
 
 
 def send_upload_flow(config: Config, upload: Upload, payload: Payload, options: Options) -> Flow[UploadedFile]:
+    upload = _upload_of(upload)
     method = upload.get("method")
     if method != "PUT":
         raise ParserkitError("INVALID_RESPONSE", f"the upload link expects {method}, not PUT")
@@ -636,6 +652,8 @@ def send_upload_flow(config: Config, upload: Upload, payload: Payload, options: 
     reply = yield from request_flow(config, call)
     if reply.status == 409:
         return {"upload_id": upload["upload_id"], "bytes": payload.size, "sha256": None}
+    if not isinstance(reply.body, dict) or not isinstance(reply.body.get("upload_id"), str):
+        raise ParserkitError("INVALID_RESPONSE", "the file host answered the upload without an upload_id")
     return cast(UploadedFile, reply.body)
 
 
@@ -742,12 +760,19 @@ def from_sample_flow(config: Config, request: ParseRequest, hint: Optional[str])
     return (yield from settle_flow(config, reply, request.wait, deadline, request.wait_s, request.options))
 
 
+def _is_output(output: object) -> bool:
+    return isinstance(output, dict) and isinstance(output.get("name"), str) and isinstance(output.get("url"), str)
+
+
 def output_of(job: JobSummary, name: str) -> JobOutput:
-    for output in job["outputs"]:
+    outputs: object = job.get("outputs")
+    if not isinstance(outputs, list) or not all(_is_output(output) for output in outputs):
+        raise ParserkitError("INVALID_RESPONSE", f"job {job.get('id')} has a malformed outputs list")
+    for output in outputs:
         if output["name"] == name:
-            return output
-    names = ", ".join(output["name"] for output in job["outputs"]) or "no outputs"
-    raise ParserkitError("NOT_FOUND", f"job {job['id']} has no {name} (it has {names})")
+            return cast(JobOutput, output)
+    names = ", ".join(output["name"] for output in outputs) or "no outputs"
+    raise ParserkitError("NOT_FOUND", f"job {job.get('id')} has no {name} (it has {names})")
 
 
 def _expires_soon(output: JobOutput) -> bool:
@@ -771,6 +796,8 @@ def open_output_flow(
     options: Options,
 ) -> Flow[httpx.Response]:
     if "outputs" not in source:
+        if not _is_output(source):
+            raise ParserkitError("INVALID_RESPONSE", "the output lacks a name or a url")
         reply = yield from request_flow(config, _file_call(source["url"], options))
         assert reply.response is not None
         return reply.response
@@ -780,6 +807,8 @@ def open_output_flow(
     # An expired link is refreshed through jobs.get once
     job = cast(JobSummary, source)
     output = output_of(job, name)
+    if not isinstance(job.get("id"), str):
+        raise ParserkitError("INVALID_RESPONSE", "the job has no id")
     if _expires_soon(output):
         output = output_of((yield from get_job_flow(config, job["id"], 0, options)), name)
     try:

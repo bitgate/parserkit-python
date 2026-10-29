@@ -265,7 +265,10 @@ def _paged(
 
 
 def _job_id(job: Union[str, JobSummary]) -> str:
-    return job if isinstance(job, str) else job["id"]
+    job_id = job if isinstance(job, str) else job.get("id")
+    if not isinstance(job_id, str):
+        raise ParserkitError("INVALID_RESPONSE", "the job has no id")
+    return job_id
 
 
 def _partial_of(target: Path) -> Path:
