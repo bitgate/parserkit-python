@@ -7,6 +7,7 @@ import math
 import os
 import re
 import stat
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterator, List, Optional, Tuple, cast
 
@@ -905,11 +906,92 @@ def test_redacts_the_key_from_a_failed_job() -> None:
 
 
 def test_redacts_signed_links_in_httpx_logs(caplog: pytest.LogCaptureFixture) -> None:
+    Parserkit(API_KEY, file_hosts=["cdn.example.com"])
     with caplog.at_level(logging.INFO, logger="httpx"):
-        logging.getLogger("httpx").info(
-            "HTTP Request: %s %s", "GET", httpx.URL("https://files.parserkit.com/f/x?exp=1&sig=secret")
-        )
-    assert caplog.messages == ["HTTP Request: GET https://files.parserkit.com/f/x?[redacted]"]
+        for link in (
+            "https://files.parserkit.com/f/x?exp=1&sig=secret",
+            "https://cdn.example.com/f/x?token=secret",
+            "https://CDN.example.com/f/x#token=secret",
+            "https://api.parserkit.com/v1/jobs?limit=5",
+            "https://elsewhere.example.com/f/x?token=kept",
+        ):
+            logging.getLogger("httpx").info("HTTP Request: %s %s", "GET", httpx.URL(link))
+    assert caplog.messages == [
+        "HTTP Request: GET https://files.parserkit.com/f/x?[redacted]",
+        "HTTP Request: GET https://cdn.example.com/f/x?[redacted]",
+        "HTTP Request: GET https://cdn.example.com/f/x?[redacted]",
+        "HTTP Request: GET https://api.parserkit.com/v1/jobs?[redacted]",
+        "HTTP Request: GET https://elsewhere.example.com/f/x?token=kept",
+    ]
+
+
+SIGNED = "https://files.parserkit.com/f/x?exp=1&sig=secret-signature"
+ESCAPED = SIGNED.replace("/", "\\/")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(404, text=f"no object at {SIGNED}"),
+        httpx.Response(404, text=f"no object at {ESCAPED}"),
+        httpx.Response(400, json={"error": {"code": "NOT_FOUND", "message": f"no object at {SIGNED}", "url": SIGNED}}),
+        httpx.Response(
+            400,
+            content=b'{"error":{"code":"NOT_FOUND","message":"no object at https:\\/\\/files.parserkit.com'
+            b'\\/f\\/x\\u003fexp=1&sig=secret-signature","issues":[{"path":"url","message":"'
+            + SIGNED.encode()
+            + b'"}]}}',
+        ),
+    ],
+)
+def test_keeps_signed_links_out_of_file_host_errors(answer: httpx.Response) -> None:
+    mock = Mock(answer)
+    with pytest.raises(ParserkitError) as info:
+        mock.client().files.download(output(url=SIGNED))
+    text = f"{info.value!r} {info.value} {info.value.args} {info.value.details} {info.value.issues}"
+    assert "secret-signature" not in text
+    assert "files.parserkit.com" in text
+
+
+def test_keeps_signed_links_out_of_upload_errors() -> None:
+    mock = Mock(httpx.Response(400, text=f"no upload at {UPLOAD['url']}"))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().uploads.send(UPLOAD, b"%PDF")
+    assert UPLOAD["url"] not in str(info.value)
+    assert "?[redacted]" in info.value.message
+
+
+def test_keeps_url_queries_out_of_api_errors() -> None:
+    link = "https://example.com/a.pdf?token=secret-token"
+    mock = Mock(api_error(400, "INVALID_REQUEST", f"cannot fetch {link}", file_url=link))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().jobs.get("job_x")
+    assert "secret-token" not in f"{info.value} {info.value.details}"
+    assert info.value.details == {"file_url": "https://example.com/a.pdf?[redacted]"}
+
+
+def test_keeps_url_queries_out_of_a_failed_job() -> None:
+    failed = job(
+        status="failed",
+        error={"code": "FETCH_FAILED", "message": "cannot fetch https://example.com/a.pdf?token=secret-token"},
+        data=None,
+        verification=None,
+        outputs=[output()],
+    )
+    mock = Mock(json_response({"error": failed["error"], "job": failed}, 422))
+    with pytest.raises(JobFailedError) as info:
+        mock.client().parse(file_url="https://example.com/a.pdf", preset="invoice")
+    assert info.value.message == "cannot fetch https://example.com/a.pdf?[redacted]"
+    assert "secret-token" not in repr(info.value.job)
+    assert info.value.job["outputs"] == [output()]
+
+
+def test_redacts_long_answers_in_linear_time() -> None:
+    mock = Mock(httpx.Response(404, text="http://" * 20_000))
+    started = time.perf_counter()
+    with pytest.raises(ParserkitError):
+        mock.client().files.download(output())
+    assert time.perf_counter() - started < 2
 
 
 def test_closes_only_its_own_http_client() -> None:

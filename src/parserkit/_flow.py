@@ -73,7 +73,12 @@ LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 RetryPolicy = Literal["transient", "refusal"]
 """transient: retry 408, 429, 5xx (not 501) and network failures. refusal: retry only 429, for calls the API cannot deduplicate."""
 
-_URL_QUERY = re.compile(r"(https?://[^\s?#\"'<>]+)[?#][^\s\"'<>]*", re.IGNORECASE)
+# The optional query group keeps matching linear: a run without a query matches as is instead of backtracking
+_URL_QUERY = re.compile(r"(https?:(?:\\?/){2}[^\s?#\"'<>]+)([?#][^\s\"'<>]*)?", re.IGNORECASE)
+
+
+def _strip_query(match: re.Match[str]) -> str:
+    return match.group(0) if match.group(2) is None else f"{match.group(1)}?[redacted]"
 
 
 class _Omit:
@@ -101,7 +106,16 @@ class Config:
     api_key: str = field(repr=False)
 
     def redact(self, text: str) -> str:
-        return _URL_QUERY.sub(r"\1?[redacted]", text.replace(self.api_key, "[redacted]"))
+        return _URL_QUERY.sub(_strip_query, text.replace(self.api_key, "[redacted]"))
+
+    def redact_json(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return self.redact(value)
+        if isinstance(value, list):
+            return [self.redact_json(item) for item in value]
+        if isinstance(value, dict):
+            return {self.redact(str(key)): self.redact_json(item) for key, item in value.items()}
+        return value
 
 
 @dataclass(frozen=True)
@@ -462,9 +476,7 @@ def request_flow(config: Config, call: Call) -> Flow[Reply]:
             )
 
         # The API never echoes the key, but nothing it answers should carry it into an error or a log
-        text = result.content.decode("utf-8", errors="replace")
-        if call.auth:
-            text = text.replace(config.api_key, "[redacted]")
+        text = result.content.decode("utf-8", errors="replace").replace(config.api_key, "[redacted]")
         body = _parse_json(text) if result.complete else _NOT_JSON
         done = attempt > 1 and (
             status in call.done_on_retry or (after_lost_reply and status in call.done_after_lost_reply)
@@ -480,7 +492,12 @@ def request_flow(config: Config, call: Call) -> Flow[Reply]:
         if is_job_answer(body):
             return Reply(status, result.headers, body)
 
-        error = error_from_response(status, result.headers, None if body is _NOT_JSON else body, text)
+        # An error quoting a signed link or any other URL keeps its path but loses the query
+        try:
+            quoted = None if body is _NOT_JSON else config.redact_json(body)
+        except RecursionError:
+            quoted = None
+        error = error_from_response(status, result.headers, quoted, config.redact(text))
         if not can_retry or not _retryable(status, call.retry):
             raise error
         delay = _retry_delay(error.retry_after, attempt)
@@ -558,6 +575,14 @@ def get_job_flow(config: Config, job_id: str, wait_s: int, options: Options) -> 
     return job_of(reply.body)
 
 
+def _job_failed(config: Config, job: Job, status: Optional[int] = None) -> JobFailedError:
+    error: object = job.get("error")
+    if isinstance(error, dict):
+        error = {key: config.redact(value) if isinstance(value, str) else value for key, value in error.items()}
+        job = cast(Job, {**job, "error": error})
+    return JobFailedError(job, status)
+
+
 def wait_flow(
     config: Config,
     job_id: str,
@@ -583,14 +608,14 @@ def wait_flow(
         gap = POLL_GAP_S - (now() - polled)
 
     if job["status"] == "failed":
-        raise JobFailedError(job)
+        raise _job_failed(config, job)
     return job
 
 
 def settle_flow(config: Config, reply: Reply, wait: bool, deadline: float, wait_s: int, options: Options) -> Flow[Job]:
     job = job_of(reply.body)
     if job["status"] == "failed":
-        raise JobFailedError(job, reply.status if reply.status >= 400 else None)
+        raise _job_failed(config, job, reply.status if reply.status >= 400 else None)
     if not wait or job["status"] == "succeeded":
         return job
     retry_after = min(parse_retry_after(reply.headers.get("retry-after")) or 0, MAX_WAIT_S)

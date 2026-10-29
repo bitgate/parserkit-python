@@ -10,7 +10,7 @@ import secrets
 import time
 from pathlib import Path
 from types import TracebackType
-from typing import Any, BinaryIO, Dict, List, Literal, Optional, Sequence, Tuple, Type, TypeVar, Union, cast
+from typing import Any, BinaryIO, Dict, List, Literal, Optional, Sequence, Set, Tuple, Type, TypeVar, Union, cast
 
 import httpx
 
@@ -57,7 +57,7 @@ InboxStatus = Literal["active", "paused"]
 
 
 class _SignedLinkFilter(logging.Filter):
-    """httpx logs every request URL at INFO; signed links lose their query string on the way."""
+    """httpx logs every request URL at INFO; links to a file host lose their query string on the way."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple):
@@ -66,8 +66,8 @@ class _SignedLinkFilter(logging.Filter):
 
 
 def _redact_link(arg: object) -> object:
-    if isinstance(arg, httpx.URL) and b"sig=" in arg.query:
-        return f"{str(arg).split('?', 1)[0]}?[redacted]"
+    if isinstance(arg, httpx.URL) and (arg.query or arg.fragment) and _flow.netloc_of(arg) in _LOGGED_FILE_HOSTS:
+        return f"{str(arg).split('?', 1)[0].split('#', 1)[0]}?[redacted]"
     return arg
 
 
@@ -106,6 +106,9 @@ def default_file_hosts(base_url: str = DEFAULT_BASE_URL) -> Tuple[str, ...]:
     return (f"files.{re.sub(r'^api[.]', '', host)}", host)
 
 
+_LOGGED_FILE_HOSTS: Set[str] = set(default_file_hosts())
+
+
 def _config(
     api_key: Optional[str],
     base_url: Optional[str],
@@ -123,7 +126,7 @@ def _config(
     hosts = default_file_hosts(base) if file_hosts is None else tuple(file_hosts)
     if not _flow.is_count(max_download_bytes) or max_download_bytes == 0:
         raise ValueError("max_download_bytes must be a whole number of bytes, more than 0")
-    return Config(
+    config = Config(
         base_url=base,
         timeout=_flow.check_timeout(timeout),
         max_retries=_flow.check_retries(max_retries),
@@ -133,6 +136,8 @@ def _config(
         max_download_bytes=max_download_bytes,
         api_key=key.strip(),
     )
+    _LOGGED_FILE_HOSTS.update(config.file_hosts)
+    return config
 
 
 class _Driver:
