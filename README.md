@@ -1,2 +1,291 @@
-# parserkit-python
-Official Python SDK for the Parserkit document-parsing API (PyPI: parserkit)
+# parserkit
+
+The official Python SDK for [Parserkit](https://parserkit.com). Send a PDF, scan, photo, email or spreadsheet and get JSON back, with every value checked: totals are recomputed, IBANs and VAT numbers are checksummed, and values are cross-read.
+
+- Sync and async clients. One runtime dependency: `httpx`.
+- Python 3.9+, fully typed (`py.typed`), with a `TypedDict` for every preset.
+- Retries, idempotency, big-file uploads and waiting are handled for you.
+
+Full API docs: https://parserkit.com/docs
+
+## Install
+
+```sh
+pip install parserkit
+```
+
+## Quickstart
+
+Create an API key in the dashboard and set it as `PARSERKIT_API_KEY`.
+
+```python
+from parserkit import Parserkit
+
+client = Parserkit()
+job = client.parse(file_url="https://example.com/invoice.pdf", preset="invoice")
+print(job["verification_status"], job["data"]["grand_total"])
+```
+
+`parse` waits until the job is done. A failed job raises `JobFailedError` (see [Errors](#errors-and-retries)).
+
+## Verification
+
+Every job has a `verification_status`:
+
+| Status | Meaning |
+| --- | --- |
+| `verified` | Every required value has at least one check and no check fails. |
+| `partial` | Some required value has no check. |
+| `unverified` | No value has a check, or verification did not run. |
+| `discrepancy` | A check still fails after repair. Look at `verification["checks"]`. |
+
+`job["verification"]` holds the details: `coverage` (how many required values carry a check), `checks` (math, checksums, barcodes), `repairs` and `math_balanced`. `job["documents"][i]["provenance"]` tells you the page, box and origin of each value.
+
+### Invoices
+
+```python
+from typing import cast
+
+from parserkit import InvoiceData, Parserkit
+
+client = Parserkit()
+job = client.parse("invoice.pdf", preset="invoice")
+
+invoice = cast(InvoiceData, job["data"])
+print(invoice["invoice_number"], invoice["vendor"]["name"], invoice["grand_total"], invoice["currency"])
+
+if job["verification_status"] == "discrepancy":
+    for check in job["verification"]["checks"]:
+        if check["status"] == "fail":
+            print(check["kind"], check["path"], "expected", check["expected"], "read", check["actual"])
+```
+
+### Receipts
+
+```python
+from parserkit import ReceiptData
+
+job = client.parse("receipt.jpg", preset="receipt")
+receipt = cast(ReceiptData, job["data"])
+
+print(receipt["merchant"]["name"], receipt["total"], receipt["payment"]["card_last4"])
+print("items add up:", job["verification"]["math_balanced"])
+```
+
+### Bank statements
+
+Statements are checked line by line: the opening balance plus credits minus debits must reach the closing balance, and every running balance must follow.
+
+```python
+from parserkit import BankStatementData
+
+job = client.parse("statement.pdf", preset="bank_statement")
+statement = cast(BankStatementData, job["data"])
+
+print(statement["account"]["iban"], statement["opening_balance"], statement["closing_balance"])
+print(len(statement["transactions"]), "transactions,", job["verification_status"])
+
+broken = [c for c in job["verification"]["checks"] if c["kind"] == "running_balance" and c["status"] == "fail"]
+```
+
+Presets: `invoice`, `receipt`, `bank_statement`, `purchase_order`, `bill_of_lading`, `resume`, `generic_table`. Each one's data type is exported (`InvoiceData`, `ReceiptData`, `BankStatementData`, ...).
+
+### Your own schema
+
+Pass a JSON Schema inline, or save one with `client.schemas.create` and pass its `schema_id`.
+
+```python
+job = client.parse(
+    file_url="https://example.com/packing-list.pdf",
+    schema={
+        "type": "object",
+        "properties": {
+            "order_number": {"type": ["string", "null"]},
+            "ship_date": {"type": ["string", "null"], "format": "date"},
+        },
+        "required": ["order_number", "ship_date"],
+    },
+    field_rules=[{"field": "ship_date", "transform": "iso_date", "day_first": True}],
+)
+```
+
+`client.schemas.from_sample("sample.pdf")` proposes a schema from one sample document.
+
+## Files and uploads
+
+`file` takes a path (`str` or `pathlib.Path`), `bytes`, or a file opened in binary mode. Files up to 25 MB (25,000,000 bytes) go straight into the request. Bigger files are sent to a signed upload link first; `parse` does this for you, streaming from disk when you pass a path. The API takes up to 100 MB (100,000,000 bytes) per file and answers `INVALID_REQUEST` for a bigger upload. Your key's daily upload allowance also applies; past it the API answers `RATE_LIMITED` with a `Retry-After` until midnight UTC.
+
+```python
+job = client.parse("scan.tiff", preset="generic_table")
+```
+
+To upload once and parse later:
+
+```python
+uploaded = client.uploads.upload("archive.zip")
+job = client.parse(upload_id=uploaded["upload_id"], preset="invoice")
+```
+
+## Waiting and jobs
+
+`parse` waits up to 15 minutes by default (`wait_timeout`, in seconds). To start a job and come back later:
+
+```python
+started = client.parse(file_url=file_url, preset="invoice", wait=False)
+# ...
+job = client.jobs.wait(started["id"])
+```
+
+- `jobs.get(job_id)` returns the job in any state, a failed one included.
+- `jobs.wait(job_id)` raises `JobFailedError` if it fails and `WaitTimeoutError` (with the last snapshot in `error.job`) if time runs out.
+- `jobs.list(status="succeeded")` walks every page as you iterate.
+
+### Downloads
+
+Outputs (`output.json`, `output.xlsx`, `output.csv`, `quickbooks.csv`, `xero.csv`) come as signed links. Treat them like secrets.
+
+```python
+data = client.files.download(job, "output.xlsx")
+client.files.download_to(job, "exports/xero.csv", name="xero.csv")
+```
+
+`download_to` writes to a temporary file next to the target and renames it when complete. An expired link is refreshed through `jobs.get` once.
+
+## Async
+
+`AsyncParserkit` has the same methods; await them, and use `async for` on lists.
+
+```python
+import asyncio
+
+from parserkit import AsyncParserkit
+
+
+async def main() -> None:
+    async with AsyncParserkit() as client:
+        job = await client.parse("invoice.pdf", preset="invoice")
+        async for schema in client.schemas.list():
+            print(schema["name"])
+
+
+asyncio.run(main())
+```
+
+## Webhooks
+
+Pass `webhook_url` to `parse` (or set one on an inbox) and Parserkit posts `job.succeeded`, `job.discrepancy_flagged` and `job.failed` events. Check the signature against the raw body before you trust it.
+
+FastAPI:
+
+```python
+import os
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from parserkit import WebhookVerificationError, verify_webhook
+
+app = FastAPI()
+
+
+@app.post("/webhooks/parserkit")
+async def parserkit_webhook(request: Request) -> Response:
+    try:
+        event = verify_webhook(
+            await request.body(), request.headers.get("Parserkit-Signature"), os.environ["PARSERKIT_WEBHOOK_SECRET"]
+        )
+    except WebhookVerificationError:
+        raise HTTPException(400, "bad signature") from None
+    if event["type"] == "job.succeeded":
+        print(event["data"]["id"], event["data"]["verification_status"])
+    return Response(status_code=204)
+```
+
+Flask:
+
+```python
+import os
+
+from flask import Flask, abort, request
+from parserkit import WebhookVerificationError, verify_webhook
+
+app = Flask(__name__)
+
+
+@app.post("/webhooks/parserkit")
+def parserkit_webhook():
+    try:
+        event = verify_webhook(
+            request.get_data(), request.headers.get("Parserkit-Signature"), os.environ["PARSERKIT_WEBHOOK_SECRET"]
+        )
+    except WebhookVerificationError:
+        abort(400)
+    # handle the event
+    return "", 204
+```
+
+While you rotate the secret, pass both: `verify_webhook(body, header, [new_secret, old_secret])`. A signature whose timestamp is more than 5 minutes before or after your clock is rejected; change that with `tolerance=seconds`. The same event can arrive more than once, with the same `id`; use it to skip repeats.
+
+## Inboxes
+
+An inbox is an email address. Mail sent or forwarded to it is parsed with your preset or schema. Inboxes need the Pro plan.
+
+```python
+inbox = client.inboxes.create(
+    preset="invoice",
+    allowed_domains=["supplier.com"],
+    webhook_url="https://example.com/webhooks/parserkit",
+)
+print(f"Forward invoices to {inbox['address']}")
+```
+
+When you set up forwarding, Gmail and Outlook send a confirmation mail first. Its code or link shows up in `inbox["last_verification"]` (and as an `inbox.verification_received` webhook). Mail from senders you did not allow is listed by `client.inboxes.events(inbox["id"])`.
+
+## Password-protected files
+
+Pass `password`, or save passwords in the vault (Pro) and Parserkit tries them on locked files:
+
+```python
+client.vault.passwords.create(label="Bank statements", password="s3cret")
+```
+
+## Errors and retries
+
+Every error is a `ParserkitError` with `code`, `message`, `status` (`None` when no HTTP answer came back) and `request_id` (set on `INTERNAL` errors; quote it to support).
+
+```python
+from parserkit import JobFailedError, ParserkitError
+
+try:
+    client.parse(file_url=file_url, preset="invoice")
+except JobFailedError as error:
+    print(error.code, error.job["id"])  # e.g. PASSWORD_REQUIRED, CORRUPT_FILE, TOO_MANY_PAGES
+except ParserkitError as error:
+    if error.code != "INSUFFICIENT_CREDIT":
+        raise
+    print(error.details.get("billing_url"))
+```
+
+- Reads, deletes, uploads, `parse` and `schemas.from_sample` are retried up to 3 times (`max_retries`) on 408, 429, a 5xx other than 501, or a network error, with exponential backoff and jitter.
+- `parse` and `schemas.from_sample` send an `Idempotency-Key` and reuse it across their retries, so a retry never runs or bills a job twice. Pass `idempotency_key=` to keep it stable across your own retries too.
+- Creating or updating a schema, inbox or vault password sends no key and is retried only on 429, because the API cannot tell a repeat from a new request. If you retry one yourself after a lost answer, a schema name or inbox address that already exists answers 409 `CONFLICT`.
+- `Retry-After` is honoured up to 60 seconds. A longer one means a daily cap; the error is raised at once with `error.retry_after` set.
+- Other 4xx answers are not retried. `INVALID_REQUEST` and `INVALID_SCHEMA` list what is wrong in `error.issues`.
+- Redirects are never followed. Signed upload and download links are only fetched over https from `files.parserkit.com` or the API host (see `file_hosts`), and never get the API key. The SDK also strips their signatures from `httpx` log lines.
+
+## Options
+
+```python
+client = Parserkit(
+    api_key="pkit_live_...",  # defaults to PARSERKIT_API_KEY
+    base_url="https://api.parserkit.com",  # https, or http on localhost
+    timeout=60.0,  # seconds per attempt; long polls and file transfers get more
+    max_retries=3,
+    file_hosts=["files.parserkit.com", "api.parserkit.com"],  # hosts signed links may use; follows base_url by default
+    http_client=httpx.Client(proxy="http://proxy.internal:3128"),  # your own client, for proxies or custom TLS
+)
+```
+
+Every method takes `timeout` and `max_retries` keyword arguments for that call. Close the client with `client.close()` or use it as a context manager; a client you pass in yourself is left open.
+
+## License
+
+MIT

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.26"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
@@ -67,7 +67,7 @@ keep-runtime-typing = true
 strict = true
 # mypy 2 checks 3.10 and up; the 3.9 test leg in CI covers the oldest runtime
 python_version = "3.10"
-files = ["src", "tests", "scripts"]
+files = ["src", "tests", "scripts", "smoke"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
