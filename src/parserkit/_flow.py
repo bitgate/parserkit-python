@@ -43,6 +43,7 @@ from ._errors import (
     RequestTimeoutError,
     WaitTimeoutError,
     error_from_response,
+    parse_count,
     parse_retry_after,
 )
 from ._types import FileInput, Job, JobOutput, JobSummary, Upload, UploadedFile
@@ -252,6 +253,7 @@ class Received:
     complete: bool = True
     response: Optional[httpx.Response] = None
     """Set, unread, for a successful streamed call; whoever takes it closes it."""
+    bad_length: bool = False
 
 
 class BodyReader:
@@ -262,8 +264,10 @@ class BodyReader:
         self.headers = response.headers
         self.chunks: List[bytes] = []
         self.size = 0
-        declared = response.headers.get("content-length", "").strip()
-        self.complete = not (declared.isdigit() and int(declared) > MAX_RESPONSE_BYTES)
+        declared = response.headers.get("content-length")
+        length = None if declared is None else parse_count(declared.strip())
+        self.bad_length = declared is not None and length is None
+        self.complete = not self.bad_length and (length is None or length <= MAX_RESPONSE_BYTES)
 
     def feed(self, chunk: bytes) -> bool:
         if self.size + len(chunk) > MAX_RESPONSE_BYTES:
@@ -274,7 +278,7 @@ class BodyReader:
         return True
 
     def received(self) -> Received:
-        return Received(self.status, self.headers, b"".join(self.chunks), self.complete)
+        return Received(self.status, self.headers, b"".join(self.chunks), self.complete, bad_length=self.bad_length)
 
 
 @dataclass(frozen=True)
@@ -444,6 +448,10 @@ def request_flow(config: Config, call: Call) -> Flow[Reply]:
             )
         if result.response is not None:
             return Reply(status, result.headers, None, result.response)
+        if result.bad_length:
+            raise ParserkitError(
+                "INVALID_RESPONSE", f"{_host_of(call.url)} answered with a malformed Content-Length", status=status
+            )
 
         # The API never echoes the key, but nothing it answers should carry it into an error or a log
         text = result.content.decode("utf-8", errors="replace")

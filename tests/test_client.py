@@ -24,6 +24,7 @@ from parserkit import (
     _flow,
     default_file_hosts,
 )
+from parserkit._errors import parse_retry_after
 
 KEY_PATTERN = re.compile(r"^[\x21-\x7e]{1,255}$")
 UPLOAD: Any = {
@@ -270,6 +271,20 @@ def test_raises_at_once_on_a_long_retry_after() -> None:
         mock.client().jobs.get("job_x")
     assert info.value.retry_after == 3600
     assert len(mock.calls) == 1
+
+
+@pytest.mark.parametrize("value", ["9" * 5000, "1" * 16, "\u00b2", "\u0663", "+5", "5e1"])
+def test_ignores_a_retry_after_that_is_not_1_to_15_digits(clock: Clock, value: str) -> None:
+    assert parse_retry_after(value) is None
+    busy = {"error": {"code": "CONTAINER_UNAVAILABLE", "message": "busy"}}
+    mock = Mock(httpx.Response(503, json=busy, headers={b"retry-after": value.encode()}), json_response(job()))
+    assert mock.client().jobs.get("job_x")["status"] == "succeeded"
+    assert len(clock.sleeps) == 1 and clock.sleeps[0] < 5
+
+
+def test_reads_a_retry_after_of_up_to_15_digits() -> None:
+    assert parse_retry_after(" 07 ") == 7
+    assert parse_retry_after("9" * 15) == 999_999_999_999_999
 
 
 def test_walks_every_page_of_jobs() -> None:
@@ -599,6 +614,15 @@ def test_refuses_a_body_declared_over_the_cap() -> None:
     with pytest.raises(ParserkitError) as info:
         mock.client().jobs.get("job_x")
     assert info.value.code == "INVALID_RESPONSE"
+
+
+@pytest.mark.parametrize("value", ["9" * 5000, "\u00b2", "\u0663", "-1", "1e3", "", "2, 2"])
+def test_refuses_a_malformed_content_length(value: str) -> None:
+    mock = Mock(httpx.Response(200, content=b"{}", headers={b"content-length": value.encode()}))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().jobs.get("job_x")
+    assert info.value.code == "INVALID_RESPONSE"
+    assert "Content-Length" in info.value.message
 
 
 def test_stops_reading_a_streamed_body_at_the_cap() -> None:

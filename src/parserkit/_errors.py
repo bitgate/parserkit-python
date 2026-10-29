@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import email.utils
 import json
+import re
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Mapping, Optional, TypedDict, Union
 
@@ -194,12 +195,21 @@ class WebhookVerificationError(ParserkitError):
         super().__init__("INVALID_SIGNATURE", message)
 
 
+_COUNT = re.compile(r"[0-9]{1,15}")
+
+
+def parse_count(value: str) -> Optional[int]:
+    """A header count of 1 to 15 ASCII digits; anything else is None, so a hostile value never reaches int()."""
+    return int(value) if _COUNT.fullmatch(value) else None
+
+
 def parse_retry_after(value: Optional[str]) -> Optional[int]:
     if value is None:
         return None
     value = value.strip()
-    if value.isdigit():
-        return int(value)
+    seconds = parse_count(value)
+    if seconds is not None:
+        return seconds
     try:
         at = email.utils.parsedate_to_datetime(value)
     except (TypeError, ValueError):
