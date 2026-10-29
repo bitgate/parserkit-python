@@ -786,38 +786,142 @@ def test_returns_a_job_with_inline_data() -> None:
     assert not result.get("data_omitted")
 
 
-def test_fetches_omitted_data_from_output_json() -> None:
-    data = {"invoice_number": "INV-1", "total": {"value": 121.0, "confidence": 0.99, "verified": True}}
-    body = json.dumps(data).encode()
-    document = {"index": 0, "name": "invoice.pdf", "data": None}
-    omitted = job(data=None, documents=[document], data_omitted=True, outputs=[output(bytes=len(body))])
-    mock = Mock(json_response(omitted), httpx.Response(200, content=body), httpx.Response(200, content=body))
+DATA_URL = "https://files.parserkit.com/d/x/job_0123456789abcdef/data.json?exp=1&sig=secret-signature"
+
+
+def full_document(index: int, total: float) -> Any:
+    check = {"kind": "sum", "path": "total", "fields": [], "status": "pass", "message": ""}
+    return {
+        "index": index,
+        "name": f"invoice-{index}.pdf",
+        "data": {"total": total},
+        "provenance": {"total": {"origin": "text", "checks": ["math"], "confidence": 0.99}},
+        "verification": {"status": "verified", "checks": [check]},
+    }
+
+
+def omitted_job(*documents: Any, **overrides: Any) -> Any:
+    stripped = [{**document, "data": None, "provenance": None, "verification": None} for document in documents]
+    fields = {"data_url": DATA_URL, "data_url_expires_at": "2999-01-01T00:00:00.000Z", **overrides}
+    return job(data=None, verification=None, documents=stripped, data_omitted=True, **fields)
+
+
+def data_file(*documents: Any, **headers: str) -> httpx.Response:
+    return json_response({"documents": list(documents), "warnings": []}, headers=headers)
+
+
+def test_returns_a_job_with_inline_data_as_it_is() -> None:
+    mock = Mock(json_response(job()))
     client = mock.client()
     result = client.parse(file_url="https://example.com/a.pdf", preset="invoice")
-    assert result["status"] == "succeeded"
+    assert result["data"] == {"invoice_number": "INV-1", "total": 121.0}
+    assert client.jobs.load_data(result) is result
+    assert len(mock.calls) == 1
+
+
+def test_loads_omitted_data_from_data_url() -> None:
+    one = full_document(0, 121.0)
+    mock = Mock(json_response(omitted_job(one)), data_file(one))
+    client = mock.client()
+    result = client.parse(file_url="https://example.com/a.pdf", preset="invoice")
     assert result["data"] is None
+    loaded = client.jobs.load_data(result)
+    assert loaded["documents"] == [one]
+    assert loaded["data"] == {"total": 121.0}
+    assert loaded["verification"] == one["verification"]
+    assert loaded.get("data_omitted") is False
+    assert loaded.get("data_url") is None
     assert result.get("data_omitted") is True
-    assert client.files.download_json(result) == data
-    assert client.files.download_json(result["outputs"][0]) == data
-    for call in mock.calls[1:]:
-        assert str(call.url) == output()["url"]
-        assert "authorization" not in call.headers
+    fetch = mock.calls[1]
+    assert fetch.url == DATA_URL
+    assert "authorization" not in fetch.headers
+    assert fetch.headers["accept-encoding"] == "identity"
+
+
+def test_loads_every_document_in_the_job_order() -> None:
+    first, second = full_document(0, 1.0), full_document(1, 2.0)
+    mock = Mock(data_file(second, first))
+    loaded = mock.client().jobs.load_data(omitted_job(first, second))
+    assert loaded["documents"] == [first, second]
+    assert loaded["data"] is None
+    assert loaded["verification"] is None
 
 
 @pytest.mark.parametrize(
-    ("source", "body", "why"),
+    "first",
     [
-        (job(outputs=[output(bytes=8)]), b"not json", "not valid JSON"),
-        (job(outputs=[output(bytes=2)]), b"{}{}", "announced 4 bytes for an output of 2"),
-        (job(outputs=[output(bytes=2)]), iter([b"{}", b"{}"]), "ran past 2 bytes"),
-        (job(outputs=[output(url="https://evil.example/f?sig=s", bytes=2)]), b"{}", "not a Parserkit file host"),
-        (job(outputs=[output(name="output.csv", bytes=2)]), b"{}", "has no output.json"),
+        api_error(403, "FORBIDDEN", "this link has expired"),
+        "expired",
     ],
 )
-def test_refuses_an_output_json_that_is_off_host_off_size_or_not_json(source: Any, body: Any, why: str) -> None:
-    mock = Mock(httpx.Response(200, content=body))
+def test_refreshes_an_expired_data_url_once(first: Any) -> None:
+    one = full_document(0, 121.0)
+    fresh = omitted_job(one, data_url=DATA_URL.replace("exp=1", "exp=2"))
+    answers: List[Any] = [json_response(fresh), data_file(one)]
+    source = omitted_job(one)
+    if first == "expired":
+        source = omitted_job(one, data_url_expires_at="2000-01-01T00:00:00.000Z")
+    else:
+        answers.insert(0, first)
+    mock = Mock(*answers)
+    loaded = mock.client().jobs.load_data(source)
+    assert loaded["data"] == {"total": 121.0}
+    urls = [call.url for call in mock.calls]
+    assert urls[-2:] == ["https://api.parserkit.com/v1/jobs/job_0123456789abcdef", fresh["data_url"]]
+
+
+@pytest.mark.parametrize(
+    ("source", "answers", "calls"),
+    [
+        (omitted_job(full_document(0, 1.0), data_url=None), [], 0),
+        (
+            omitted_job(full_document(0, 1.0), data_url_expires_at="2000-01-01T00:00:00.000Z"),
+            [json_response(omitted_job(full_document(0, 1.0), data_url_expires_at="2000-01-01T00:00:00.000Z"))],
+            1,
+        ),
+        (
+            omitted_job(full_document(0, 1.0)),
+            [
+                api_error(403, "FORBIDDEN", "expired"),
+                json_response(omitted_job(full_document(0, 1.0))),
+                api_error(403, "FORBIDDEN", "expired"),
+            ],
+            3,
+        ),
+        (omitted_job(full_document(0, 1.0)), [data_file(full_document(1, 1.0))], 1),
+        (omitted_job(full_document(0, 1.0)), [data_file()], 1),
+        (omitted_job(full_document(0, 1.0), full_document(1, 2.0)), [data_file(*[full_document(0, 1.0)] * 2)], 1),
+        (omitted_job(full_document(0, 1.0)), [data_file({**full_document(0, 1.0), "index": "0"})], 1),
+    ],
+)
+def test_raises_data_unavailable(source: Any, answers: List[Any], calls: int) -> None:
+    mock = Mock(*answers)
     with pytest.raises(ParserkitError) as info:
-        mock.client().files.download_json(source)
+        mock.client().jobs.load_data(source)
+    assert info.value.code == "DATA_UNAVAILABLE"
+    assert len(mock.calls) == calls
+
+
+@pytest.mark.parametrize(
+    ("source", "answer", "why"),
+    [
+        (omitted_job(full_document(0, 1.0)), httpx.Response(200, content=b"not json"), "is not valid JSON"),
+        (omitted_job(full_document(0, 1.0)), json_response([]), "lacks a documents list"),
+        (
+            omitted_job(full_document(0, 1.0), data_url="https://evil.example/d?sig=s"),
+            None,
+            "not a Parserkit file host",
+        ),
+        (omitted_job(full_document(0, 1.0)), httpx.Response(200, content=iter([b"{" * 6] * 2)), "ran past 10 bytes"),
+        (omitted_job(full_document(0, 1.0)), httpx.Response(200, content=b"{" * 11), "announced 11 bytes, over 10"),
+        (job(data=None, data_omitted=True, documents=[{"index": "0"}]), None, "malformed documents list"),
+    ],
+)
+def test_refuses_data_that_is_off_host_too_big_or_malformed(source: Any, answer: Any, why: str) -> None:
+    mock = Mock(*([] if answer is None else [answer]))
+    with pytest.raises(ParserkitError) as info:
+        mock.client(max_download_bytes=10).jobs.load_data(source)
+    assert info.value.code == "INVALID_RESPONSE"
     assert why in info.value.message
 
 

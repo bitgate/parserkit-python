@@ -215,13 +215,23 @@ def test_downloads_into_a_bytearray() -> None:
     assert data == b"123"
 
 
-def test_fetches_omitted_data_from_output_json() -> None:
-    omitted = job(data=None, data_omitted=True, outputs=[output(bytes=14)])
-    mock = Mock(json_response(omitted), httpx.Response(200, content=b'{"total": 121}'))
+def test_loads_omitted_data_from_data_url() -> None:
+    document = {"index": 0, "name": "a.pdf", "data": {"total": 121}, "provenance": {}, "verification": None}
+    omitted = job(
+        data=None,
+        data_omitted=True,
+        documents=[{**document, "data": None, "provenance": None}],
+        data_url="https://files.parserkit.com/d/x/data.json?exp=1&sig=s",
+        data_url_expires_at="2999-01-01T00:00:00.000Z",
+    )
+    mock = Mock(json_response(omitted), json_response({"documents": [document], "warnings": []}))
     client = mock.async_client()
     result = run(client.jobs.get("job_0123456789abcdef"))
     assert result["data"] is None
-    assert run(client.files.download_json(result)) == {"total": 121}
+    loaded = run(client.jobs.load_data(result))
+    assert loaded["data"] == {"total": 121}
+    assert loaded["documents"] == [document]
+    assert run(client.jobs.load_data(loaded)) is loaded
 
 
 def test_refuses_links_off_the_file_host() -> None:

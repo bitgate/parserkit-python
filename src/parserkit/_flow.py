@@ -856,14 +856,14 @@ def output_of(job: JobSummary, name: str) -> JobOutput:
     raise ParserkitError("NOT_FOUND", f"job {job.get('id')} has no {name} (it has {names})")
 
 
-def _expires_soon(expires_at: object) -> bool:
+def _expires_soon(expires_at: object, margin: float = EXPIRY_MARGIN_S) -> bool:
     try:
         expires = datetime.fromisoformat(cast(str, expires_at).replace("Z", "+00:00"))
     except (ValueError, AttributeError, TypeError):
         return False
     if expires.tzinfo is None:
         expires = expires.replace(tzinfo=timezone.utc)
-    return (expires - datetime.now(timezone.utc)).total_seconds() < EXPIRY_MARGIN_S
+    return (expires - datetime.now(timezone.utc)).total_seconds() < margin
 
 
 def _file_call(link: str, options: Options) -> Call:
@@ -972,11 +972,72 @@ class DownloadMeter:
             raise self.refuse(f"the download ended after {self.size} of {self.expected} bytes")
 
 
-def parse_output_json(data: Union[bytes, bytearray]) -> Any:
+def _document_indexes(job: Job) -> List[int]:
+    documents: object = job.get("documents")
+    if not isinstance(documents, list) or not all(
+        isinstance(document, dict) and is_count(document.get("index")) for document in documents
+    ):
+        raise ParserkitError("INVALID_RESPONSE", f"job {job.get('id')} has a malformed documents list")
+    return [document["index"] for document in documents]
+
+
+def open_data_flow(config: Config, job: Job, options: Options) -> Flow[Tuple[Job, Opened]]:
+    """Opens the data_url of a job whose data was omitted, refreshing the job through jobs.get once if it expired."""
+    job_id = job.get("id")
+    if not isinstance(job_id, str):
+        raise ParserkitError("INVALID_RESPONSE", "the job has no id")
+    _document_indexes(job)
+    current = job
+    for margin in (EXPIRY_MARGIN_S, 0.0):
+        link = current.get("data_url")
+        if not isinstance(link, str):
+            raise ParserkitError("DATA_UNAVAILABLE", f"job {job_id} omits its data and has no data_url")
+        if not _expires_soon(current.get("data_url_expires_at"), margin):
+            try:
+                reply = yield from request_flow(config, _file_call(link, options))
+            except ParserkitError as error:
+                if error.status != 403:
+                    raise
+            else:
+                assert reply.response is not None
+                return current, Opened(reply.response, None)
+        if margin:
+            current = yield from get_job_flow(config, job_id, 0, options)
+    raise ParserkitError("DATA_UNAVAILABLE", f"the data_url of job {job_id} is still expired after a refresh")
+
+
+def with_data(job: Job, raw: Union[bytes, bytearray], request_id: Optional[str]) -> Job:
+    """The job as if its data had come inline, from the documents its data_url holds."""
+
+    def refuse(code: str, why: str) -> ParserkitError:
+        return ParserkitError(code, f"the data of job {job['id']} {why}", request_id=request_id)
+
     try:
-        return json.loads(data)
+        loaded = json.loads(raw)
     except (ValueError, RecursionError):
-        raise ParserkitError("INVALID_RESPONSE", "output.json is not valid JSON") from None
+        raise refuse("INVALID_RESPONSE", "is not valid JSON") from None
+    documents = loaded.get("documents") if isinstance(loaded, dict) else None
+    if not isinstance(documents, list) or not all(isinstance(document, dict) for document in documents):
+        raise refuse("INVALID_RESPONSE", "lacks a documents list")
+
+    # Every document of the job, each once, or the data belongs to something else
+    wanted = _document_indexes(job)
+    found = [document.get("index") for document in documents]
+    if not all(is_count(index) for index in found) or sorted(found) != sorted(wanted):
+        raise refuse("DATA_UNAVAILABLE", "does not hold the job's documents")
+    by_index = dict(zip(found, documents))
+    ordered = [by_index[index] for index in wanted]
+    single = ordered[0] if len(ordered) == 1 else None
+    loaded_job = {
+        **job,
+        "documents": ordered,
+        "data": None if single is None else single.get("data"),
+        "verification": None if single is None else single.get("verification"),
+        "data_omitted": False,
+        "data_url": None,
+        "data_url_expires_at": None,
+    }
+    return cast(Job, loaded_job)
 
 
 def open_output_flow(

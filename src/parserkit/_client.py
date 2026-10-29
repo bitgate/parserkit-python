@@ -15,7 +15,7 @@ from typing import Any, BinaryIO, Dict, List, Literal, Optional, Sequence, Set, 
 import httpx
 
 from . import _flow
-from ._errors import ParserkitError
+from ._errors import ParserkitError, request_id_of
 from ._flow import OMIT, Call, Config, Flow, Options, ParseRequest, Received, Sleep, Source
 from ._pagination import AsyncPaginator, Paginator
 from ._presets import Preset
@@ -403,6 +403,15 @@ class Jobs:
         )
         return self._driver.run(flow)
 
+    def load_data(self, job: Job, *, timeout: Optional[float] = None, max_retries: Optional[int] = None) -> Job:
+        """Returns the job with its data: as it is when it came inline, else fetched from data_url (data_omitted)."""
+        if job.get("data_omitted") is not True:
+            return job
+        options = _flow.options_of(timeout, max_retries)
+        current, opened = self._driver.run(_flow.open_data_flow(self._config, job, options))
+        request_id = request_id_of(opened.response.headers)
+        return _flow.with_data(current, _read_all(self._config, opened), request_id)
+
 
 class Uploads:
     def __init__(self, driver: _Driver) -> None:
@@ -756,17 +765,6 @@ class Files:
         )
         return _read_all(self._config, opened)
 
-    def download_json(
-        self,
-        source: FileSource,
-        *,
-        timeout: Optional[float] = None,
-        max_retries: Optional[int] = None,
-    ) -> Any:
-        """Fetches output.json and parses it: pass a job, or its output.json output. Use it when job["data_omitted"] is true."""
-        data = self.download(source, "output.json", timeout=timeout, max_retries=max_retries)
-        return _flow.parse_output_json(data)
-
     def download_to(
         self,
         source: FileSource,
@@ -993,6 +991,15 @@ class AsyncJobs:
             self._config, _job_id(job), None, deadline, _flow.clamp_wait(wait_s, _flow.MAX_WAIT_S), options
         )
         return await self._driver.run(flow)
+
+    async def load_data(self, job: Job, *, timeout: Optional[float] = None, max_retries: Optional[int] = None) -> Job:
+        """Returns the job with its data: as it is when it came inline, else fetched from data_url (data_omitted)."""
+        if job.get("data_omitted") is not True:
+            return job
+        options = _flow.options_of(timeout, max_retries)
+        current, opened = await self._driver.run(_flow.open_data_flow(self._config, job, options))
+        request_id = request_id_of(opened.response.headers)
+        return _flow.with_data(current, await _aread_all(self._config, opened), request_id)
 
 
 class AsyncUploads:
@@ -1337,17 +1344,6 @@ class AsyncFiles:
             _flow.open_output_flow(self._config, source, name, _flow.options_of(timeout, max_retries))
         )
         return await _aread_all(self._config, opened)
-
-    async def download_json(
-        self,
-        source: FileSource,
-        *,
-        timeout: Optional[float] = None,
-        max_retries: Optional[int] = None,
-    ) -> Any:
-        """Fetches output.json and parses it: pass a job, or its output.json output. Use it when job["data_omitted"] is true."""
-        data = await self.download(source, "output.json", timeout=timeout, max_retries=max_retries)
-        return _flow.parse_output_json(data)
 
     async def download_to(
         self,

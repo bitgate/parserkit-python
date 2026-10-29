@@ -143,11 +143,17 @@ job = client.jobs.wait(started["id"])
 - `jobs.wait(job_id)` raises `JobFailedError` if it fails and `WaitTimeoutError` (with the last snapshot in `error.job`) if time runs out.
 - `jobs.list(status="succeeded")` walks every page as you iterate.
 - A job answer may be up to 72 MB (`MAX_JOB_RESPONSE_BYTES`); every other answer is capped at 10 MB (`MAX_RESPONSE_BYTES`).
-- When the data is too big to send inline, a succeeded job has `data_omitted` set and `data` (and every `documents[].data`) is `None`. Fetch it from `output.json`:
+
+### Big results
+
+When the data is too big to send inline, a succeeded job has `data_omitted` set: `data`, `verification` and each document's `data`, `provenance` and `verification` are `None`, and `data_url` links to them. `jobs.load_data` fetches them and returns the job as if they had come inline; a job with inline data comes back as it is.
 
 ```python
-data = client.files.download_json(job) if job.get("data_omitted") else job["data"]
+job = client.jobs.load_data(job)
+print(job["data"])  # None when the job has more than one document; see job["documents"]
 ```
+
+The link is signed: an expired one is refreshed through `jobs.get` once. `DATA_UNAVAILABLE` means the data cannot be had: no link, a link still expired after the refresh, or data that does not match the job's documents.
 
 ### Downloads
 

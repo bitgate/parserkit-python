@@ -183,8 +183,8 @@ class JobDocument(TypedDict):
     repaired_fields: int
     data: Optional[Dict[str, Any]]
     #: Keyed by data path, like "grand_total" or "line_items[3].total".
-    provenance: Dict[str, FieldProvenance]
-    verification: Verification
+    provenance: Optional[Dict[str, FieldProvenance]]
+    verification: Optional[Verification]
     duplicate: Optional[DocumentDuplicate]
 
 
@@ -198,9 +198,12 @@ class _Job(JobSummary):
 class Job(_Job, total=False):
     """A job. data and verification are set only when it succeeded with exactly one document; see documents."""
 
-    #: True when the data is too big to send inline: data and every documents[].data are None, and
-    #: files.download_json(job) fetches it from output.json.
+    #: True when the data is too big to send inline: data, verification and every document's data,
+    #: provenance and verification are None, and jobs.load_data(job) fetches them from data_url.
     data_omitted: bool
+    #: A signed link to the omitted data, re-signed on every jobs.get; None when nothing is omitted.
+    data_url: Optional[str]
+    data_url_expires_at: Optional[str]
 
 
 JsonSchemaType = Literal["object", "array", "string", "number", "integer", "boolean", "null"]
