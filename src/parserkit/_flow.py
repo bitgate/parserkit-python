@@ -550,11 +550,19 @@ def page_flow(
     return body["items"], cursor if isinstance(cursor, str) else None
 
 
-def job_of(body: object) -> Job:
+def clean_job(config: Config, job: Any) -> Any:
+    """A failed job's message can quote signed links, so it is redacted on every job returned."""
+    error = job.get("error") if isinstance(job, dict) else None
+    if not isinstance(error, dict) or not isinstance(error.get("message"), str):
+        return job
+    return {**job, "error": {**error, "message": config.redact(error["message"])}}
+
+
+def job_of(config: Config, body: object) -> Job:
     job = body.get("job") if isinstance(body, dict) and isinstance(body.get("job"), dict) else body
     if not isinstance(job, dict) or not isinstance(job.get("id"), str) or not isinstance(job.get("status"), str):
         raise ParserkitError("INVALID_RESPONSE", "the API answered without a job")
-    return cast(Job, job)
+    return cast(Job, clean_job(config, job))
 
 
 def _terminal(job: JobSummary) -> bool:
@@ -572,15 +580,7 @@ def get_job_flow(config: Config, job_id: str, wait_s: int, options: Options) -> 
         max_bytes=MAX_JOB_RESPONSE_BYTES,
     )
     reply = yield from request_flow(config, call)
-    return job_of(reply.body)
-
-
-def _job_failed(config: Config, job: Job, status: Optional[int] = None) -> JobFailedError:
-    error: object = job.get("error")
-    if isinstance(error, dict):
-        error = {key: config.redact(value) if isinstance(value, str) else value for key, value in error.items()}
-        job = cast(Job, {**job, "error": error})
-    return JobFailedError(job, status)
+    return job_of(config, reply.body)
 
 
 def wait_flow(
@@ -608,14 +608,14 @@ def wait_flow(
         gap = POLL_GAP_S - (now() - polled)
 
     if job["status"] == "failed":
-        raise _job_failed(config, job)
+        raise JobFailedError(job)
     return job
 
 
 def settle_flow(config: Config, reply: Reply, wait: bool, deadline: float, wait_s: int, options: Options) -> Flow[Job]:
-    job = job_of(reply.body)
+    job = job_of(config, reply.body)
     if job["status"] == "failed":
-        raise _job_failed(config, job, reply.status if reply.status >= 400 else None)
+        raise JobFailedError(job, reply.status if reply.status >= 400 else None)
     if not wait or job["status"] == "succeeded":
         return job
     retry_after = min(parse_retry_after(reply.headers.get("retry-after")) or 0, MAX_WAIT_S)

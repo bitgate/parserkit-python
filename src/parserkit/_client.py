@@ -274,6 +274,13 @@ def _paged(
     return _flow.page_flow(config, path, {**query, "cursor": cursor}, options)
 
 
+def _job_page(
+    config: Config, query: Dict[str, Any], options: Options, cursor: Optional[str]
+) -> Flow[Tuple[List[Any], Optional[str]]]:
+    items, next_cursor = yield from _paged(config, "/v1/jobs", query, options, cursor)
+    return [_flow.clean_job(config, item) for item in items], next_cursor
+
+
 def _job_id(job: Union[str, JobSummary]) -> str:
     job_id = job if isinstance(job, str) else job.get("id")
     if not isinstance(job_id, str):
@@ -377,7 +384,7 @@ class Jobs:
         """Jobs, newest first. Iterate it for every job; it fetches pages as you go."""
         options = _flow.options_of(timeout, max_retries)
         query = _list_query(limit, status=status, source=source)
-        return Paginator(lambda at: self._driver.run(_paged(self._config, "/v1/jobs", query, options, at)), cursor)
+        return Paginator(lambda at: self._driver.run(_job_page(self._config, query, options, at)), cursor)
 
     def wait(
         self,
@@ -968,7 +975,7 @@ class AsyncJobs:
         """Jobs, newest first. Use async for to get every job; it fetches pages as you go."""
         options = _flow.options_of(timeout, max_retries)
         query = _list_query(limit, status=status, source=source)
-        return AsyncPaginator(lambda at: self._driver.run(_paged(self._config, "/v1/jobs", query, options, at)), cursor)
+        return AsyncPaginator(lambda at: self._driver.run(_job_page(self._config, query, options, at)), cursor)
 
     async def wait(
         self,

@@ -1136,6 +1136,39 @@ def test_keeps_url_queries_out_of_a_failed_job() -> None:
     assert info.value.job["outputs"] == [output()]
 
 
+SIGNED = "https://files.parserkit.com/f/x/job_0123456789abcdef/output.json?exp=1&sig=secret-signature"
+
+
+def failed_with_a_link() -> Any:
+    error = {"code": "FETCH_FAILED", "message": f"cannot fetch {SIGNED}"}
+    return job(status="failed", error=error, data=None, verification=None, outputs=[output()])
+
+
+def test_redacts_the_message_of_every_failed_job_returned() -> None:
+    redacted = "cannot fetch https://files.parserkit.com/f/x/job_0123456789abcdef/output.json?[redacted]"
+    failed = failed_with_a_link()
+    mock = Mock(
+        json_response(failed),
+        json_response({"items": [failed, job()], "next_cursor": None}),
+        json_response(failed),
+    )
+    client = mock.client()
+
+    got = client.jobs.get("job_0123456789abcdef")
+    assert got["error"] == {"code": "FETCH_FAILED", "message": redacted}
+    assert got["outputs"] == [output()]
+
+    listed = list(client.jobs.list())
+    assert listed[0]["error"] == {"code": "FETCH_FAILED", "message": redacted}
+    assert listed[1] == job()
+
+    with pytest.raises(JobFailedError) as info:
+        client.jobs.wait("job_0123456789abcdef")
+    assert info.value.job["error"] == {"code": "FETCH_FAILED", "message": redacted}
+    assert "secret-signature" not in info.value.message
+    assert failed["error"]["message"] == f"cannot fetch {SIGNED}"
+
+
 def test_redacts_long_answers_in_linear_time() -> None:
     mock = Mock(httpx.Response(404, text="http://" * 20_000))
     started = time.perf_counter()

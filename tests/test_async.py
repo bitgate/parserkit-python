@@ -107,6 +107,20 @@ def test_sends_a_stable_key_with_a_sample() -> None:
     assert first == second
 
 
+def test_redacts_the_message_of_every_failed_job_returned() -> None:
+    signed = "https://files.parserkit.com/f/x/output.json?exp=1&sig=secret-signature"
+    failed = job(status="failed", error={"code": "FETCH_FAILED", "message": f"cannot fetch {signed}"}, data=None)
+    mock = Mock(json_response(failed), json_response({"items": [failed], "next_cursor": None}))
+    client = mock.async_client()
+
+    async def fetch() -> List[Any]:
+        got = await client.jobs.get("job_0123456789abcdef")
+        return [got, *[item async for item in client.jobs.list()]]
+
+    redacted = "cannot fetch https://files.parserkit.com/f/x/output.json?[redacted]"
+    assert [item["error"]["message"] for item in run(fetch())] == [redacted, redacted]
+
+
 def test_downloads_to_a_path(tmp_path: Path) -> None:
     mock = Mock(httpx.Response(200, content=b"{}"))
     target = run(mock.async_client().files.download_to(output(bytes=2), tmp_path / "out.json"))
