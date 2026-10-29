@@ -689,6 +689,48 @@ def test_removes_the_partial_file_of_a_download_off_its_size(tmp_path: Path, bod
     assert os.listdir(tmp_path) == []
 
 
+def test_returns_a_job_with_inline_data() -> None:
+    mock = Mock(json_response(job()))
+    result = mock.client().parse(file_url="https://example.com/a.pdf", preset="invoice")
+    assert result["data"] == {"invoice_number": "INV-1", "total": 121.0}
+    assert not result.get("data_omitted")
+
+
+def test_fetches_omitted_data_from_output_json() -> None:
+    data = {"invoice_number": "INV-1", "total": {"value": 121.0, "confidence": 0.99, "verified": True}}
+    body = json.dumps(data).encode()
+    document = {"index": 0, "name": "invoice.pdf", "data": None}
+    omitted = job(data=None, documents=[document], data_omitted=True, outputs=[output(bytes=len(body))])
+    mock = Mock(json_response(omitted), httpx.Response(200, content=body), httpx.Response(200, content=body))
+    client = mock.client()
+    result = client.parse(file_url="https://example.com/a.pdf", preset="invoice")
+    assert result["status"] == "succeeded"
+    assert result["data"] is None
+    assert result.get("data_omitted") is True
+    assert client.files.download_json(result) == data
+    assert client.files.download_json(result["outputs"][0]) == data
+    for call in mock.calls[1:]:
+        assert str(call.url) == output()["url"]
+        assert "authorization" not in call.headers
+
+
+@pytest.mark.parametrize(
+    ("source", "body", "why"),
+    [
+        (job(outputs=[output(bytes=8)]), b"not json", "not valid JSON"),
+        (job(outputs=[output(bytes=2)]), b"{}{}", "announced 4 bytes for an output of 2"),
+        (job(outputs=[output(bytes=2)]), iter([b"{}", b"{}"]), "ran past 2 bytes"),
+        (job(outputs=[output(url="https://evil.example/f?sig=s", bytes=2)]), b"{}", "not a Parserkit file host"),
+        (job(outputs=[output(name="output.csv", bytes=2)]), b"{}", "has no output.json"),
+    ],
+)
+def test_refuses_an_output_json_that_is_off_host_off_size_or_not_json(source: Any, body: Any, why: str) -> None:
+    mock = Mock(httpx.Response(200, content=body))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().files.download_json(source)
+    assert why in info.value.message
+
+
 def test_names_the_outputs_a_job_has() -> None:
     with pytest.raises(ParserkitError) as info:
         Mock().client().files.download(job(), "xero.csv")

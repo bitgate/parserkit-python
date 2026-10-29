@@ -140,6 +140,12 @@ job = client.jobs.wait(started["id"])
 - `jobs.get(job_id)` returns the job in any state, a failed one included.
 - `jobs.wait(job_id)` raises `JobFailedError` if it fails and `WaitTimeoutError` (with the last snapshot in `error.job`) if time runs out.
 - `jobs.list(status="succeeded")` walks every page as you iterate.
+- A job answer may be up to 72 MB (`MAX_JOB_RESPONSE_BYTES`); every other answer is capped at 10 MB (`MAX_RESPONSE_BYTES`).
+- When the data is too big to send inline, a succeeded job has `data_omitted` set and `data` (and every `documents[].data`) is `None`. Fetch it from `output.json`:
+
+```python
+data = client.files.download_json(job) if job.get("data_omitted") else job["data"]
+```
 
 ### Downloads
 

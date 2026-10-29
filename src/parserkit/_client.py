@@ -707,6 +707,17 @@ class Files:
             response.close()
         raise _flow.network_error(self._config, failure, str(response.request.url))
 
+    def download_json(
+        self,
+        source: FileSource,
+        *,
+        timeout: Optional[float] = None,
+        max_retries: Optional[int] = None,
+    ) -> Any:
+        """Fetches output.json and parses it: pass a job, or its output.json output. Use it when job["data_omitted"] is true."""
+        data = self.download(source, "output.json", timeout=timeout, max_retries=max_retries)
+        return _flow.parse_output_json(data)
+
     def download_to(
         self,
         source: FileSource,
@@ -1291,6 +1302,17 @@ class AsyncFiles:
         finally:
             await response.aclose()
         raise _flow.network_error(self._config, failure, str(response.request.url))
+
+    async def download_json(
+        self,
+        source: FileSource,
+        *,
+        timeout: Optional[float] = None,
+        max_retries: Optional[int] = None,
+    ) -> Any:
+        """Fetches output.json and parses it: pass a job, or its output.json output. Use it when job["data_omitted"] is true."""
+        data = await self.download(source, "output.json", timeout=timeout, max_retries=max_retries)
+        return _flow.parse_output_json(data)
 
     async def download_to(
         self,

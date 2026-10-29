@@ -164,6 +164,15 @@ def test_holds_a_download_to_its_size(tmp_path: Path, chunks: Any, why: str) -> 
     assert os.listdir(tmp_path) == []
 
 
+def test_fetches_omitted_data_from_output_json() -> None:
+    omitted = job(data=None, data_omitted=True, outputs=[output(bytes=14)])
+    mock = Mock(json_response(omitted), httpx.Response(200, content=b'{"total": 121}'))
+    client = mock.async_client()
+    result = run(client.jobs.get("job_0123456789abcdef"))
+    assert result["data"] is None
+    assert run(client.files.download_json(result)) == {"total": 121}
+
+
 def test_refuses_links_off_the_file_host() -> None:
     mock = Mock()
     with pytest.raises(ParserkitError) as info:

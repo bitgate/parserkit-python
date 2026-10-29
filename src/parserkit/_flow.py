@@ -878,6 +878,13 @@ class DownloadMeter:
             raise ParserkitError("INVALID_RESPONSE", f"the download ended after {self.size} of {self.expected} bytes")
 
 
+def parse_output_json(data: bytes) -> Any:
+    try:
+        return json.loads(data)
+    except (ValueError, RecursionError):
+        raise ParserkitError("INVALID_RESPONSE", "output.json is not valid JSON") from None
+
+
 def open_output_flow(
     config: Config,
     source: Union[JobSummary, JobOutput],

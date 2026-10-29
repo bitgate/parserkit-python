@@ -186,13 +186,19 @@ class JobDocument(TypedDict):
     duplicate: Optional[DocumentDuplicate]
 
 
-class Job(JobSummary):
-    """A job. data and verification are set only when it succeeded with exactly one document; see documents."""
-
+class _Job(JobSummary):
     data: Optional[Dict[str, Any]]
     verification: Optional[Verification]
     documents: List[JobDocument]
     warnings: List[JobWarning]
+
+
+class Job(_Job, total=False):
+    """A job. data and verification are set only when it succeeded with exactly one document; see documents."""
+
+    #: True when the data is too big to send inline: data and every documents[].data are None, and
+    #: files.download_json(job) fetches it from output.json.
+    data_omitted: bool
 
 
 JsonSchemaType = Literal["object", "array", "string", "number", "integer", "boolean", "null"]
