@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -12,6 +13,7 @@ import pytest
 from conftest import API_KEY, Clock, Mock, api_error, job, json_response, output
 
 from parserkit import (
+    MAX_JOB_RESPONSE_BYTES,
     MAX_PAGES,
     MAX_RESPONSE_BYTES,
     JobFailedError,
@@ -714,8 +716,39 @@ def test_keeps_vault_passwords_under_vault() -> None:
 def test_refuses_a_body_declared_over_the_cap() -> None:
     mock = Mock(httpx.Response(200, content=b"{}", headers={"content-length": str(MAX_RESPONSE_BYTES + 1)}))
     with pytest.raises(ParserkitError) as info:
+        mock.client().schemas.get("sch_x")
+    assert info.value.code == "INVALID_RESPONSE"
+
+
+def test_reads_a_job_bigger_than_the_plain_cap(clock: Clock) -> None:
+    big = json.dumps(job(data={"blob": "x" * (MAX_RESPONSE_BYTES + 1)})).encode()
+    running = json_response(job(status="running", data=None, verification=None, outputs=[]), 202)
+
+    def streamed() -> httpx.Response:
+        return httpx.Response(200, content=iter([big]))
+
+    mock = Mock(streamed(), streamed(), running, streamed(), streamed(), streamed())
+    client = mock.client()
+    data = client.jobs.get("job_x")["data"]
+    assert data is not None and len(data["blob"]) > MAX_RESPONSE_BYTES
+    assert client.parse(file_url="https://example.com/a.pdf", preset="invoice")["status"] == "succeeded"
+    assert client.parse(file_url="https://example.com/a.pdf", preset="invoice")["status"] == "succeeded"
+    assert client.schemas.from_sample(file_url="https://example.com/a.pdf")["status"] == "succeeded"
+    assert client.jobs.wait("job_x")["status"] == "succeeded"
+    assert mock.responders == []
+
+    with pytest.raises(ParserkitError) as info:
+        Mock(streamed()).client().schemas.get("sch_x")
+    assert info.value.code == "INVALID_RESPONSE"
+
+
+def test_refuses_a_job_declared_over_the_job_cap() -> None:
+    declared = {"content-length": str(MAX_JOB_RESPONSE_BYTES + 1)}
+    mock = Mock(httpx.Response(200, content=b"{}", headers=declared))
+    with pytest.raises(ParserkitError) as info:
         mock.client().jobs.get("job_x")
     assert info.value.code == "INVALID_RESPONSE"
+    assert str(MAX_JOB_RESPONSE_BYTES) in info.value.message
 
 
 @pytest.mark.parametrize("value", ["9" * 5000, "\u00b2", "\u0663", "-1", "1e3", "", "2, 2"])
@@ -738,7 +771,7 @@ def test_stops_reading_a_streamed_body_at_the_cap() -> None:
 
     mock = Mock(httpx.Response(200, content=endless()))
     with pytest.raises(ParserkitError) as info:
-        mock.client().jobs.get("job_x")
+        mock.client().schemas.get("sch_x")
     assert info.value.code == "INVALID_RESPONSE"
     assert pulled < 15
 

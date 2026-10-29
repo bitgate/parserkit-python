@@ -54,7 +54,10 @@ MULTIPART_MAX_BYTES = 25_000_000
 """Files up to this many bytes go straight into POST /v1/parse; bigger ones go through POST /v1/uploads."""
 
 MAX_RESPONSE_BYTES = 10_000_000
-"""The most the SDK reads of a JSON answer."""
+"""The most the SDK reads of a JSON answer, except one that carries a job."""
+
+MAX_JOB_RESPONSE_BYTES = 72_000_000
+"""The most the SDK reads of an answer that carries a job, whose inline data can run to 64 MB."""
 
 MAX_RETRIES = 10
 """The most retries a client or a single call may ask for."""
@@ -229,6 +232,7 @@ class Call:
     done_after_lost_reply: Tuple[int, ...] = ()
     """Statuses that mean success when the previous attempt got no answer at all."""
     options: Options = field(default_factory=Options)
+    max_bytes: int = MAX_RESPONSE_BYTES
 
 
 @dataclass(frozen=True)
@@ -257,9 +261,10 @@ class Received:
 
 
 class BodyReader:
-    """Collects a response body and stops at MAX_RESPONSE_BYTES, so a hostile or broken answer cannot exhaust memory."""
+    """Collects a response body and stops at its cap, so a hostile or broken answer cannot exhaust memory."""
 
-    def __init__(self, response: httpx.Response) -> None:
+    def __init__(self, response: httpx.Response, limit: int) -> None:
+        self.limit = limit
         self.status = response.status_code
         self.headers = response.headers
         self.chunks: List[bytes] = []
@@ -267,10 +272,10 @@ class BodyReader:
         declared = response.headers.get("content-length")
         length = None if declared is None else parse_count(declared.strip())
         self.bad_length = declared is not None and length is None
-        self.complete = not self.bad_length and (length is None or length <= MAX_RESPONSE_BYTES)
+        self.complete = not self.bad_length and (length is None or length <= limit)
 
     def feed(self, chunk: bytes) -> bool:
-        if self.size + len(chunk) > MAX_RESPONSE_BYTES:
+        if self.size + len(chunk) > self.limit:
             self.complete = False
             return False
         self.chunks.append(chunk)
@@ -464,7 +469,7 @@ def request_flow(config: Config, call: Call) -> Flow[Reply]:
         if 200 <= status < 300 or done:
             if not result.complete:
                 raise ParserkitError(
-                    "INVALID_RESPONSE", f"the API answered with more than {MAX_RESPONSE_BYTES} bytes", status=status
+                    "INVALID_RESPONSE", f"the API answered with more than {call.max_bytes} bytes", status=status
                 )
             if body is _NOT_JSON:
                 raise ParserkitError("INVALID_RESPONSE", "the API answered with a body that is not JSON", status=status)
@@ -544,6 +549,7 @@ def get_job_flow(config: Config, job_id: str, wait_s: int, options: Options) -> 
         retry="transient",
         extra_timeout=float(wait_s),
         options=options,
+        max_bytes=MAX_JOB_RESPONSE_BYTES,
     )
     reply = yield from request_flow(config, call)
     return job_of(reply.body)
@@ -732,6 +738,7 @@ def parse_flow(config: Config, request: ParseRequest) -> Flow[Job]:
         idempotency_key=key,
         extra_timeout=float(request.wait_s),
         options=request.options,
+        max_bytes=MAX_JOB_RESPONSE_BYTES,
     )
     attach(call, prepared, request.fields, True)
     reply = yield from request_flow(config, call)
@@ -754,6 +761,7 @@ def from_sample_flow(config: Config, request: ParseRequest, hint: Optional[str])
         idempotency_key=key,
         extra_timeout=float(request.wait_s),
         options=request.options,
+        max_bytes=MAX_JOB_RESPONSE_BYTES,
     )
     attach(call, prepared, {} if multipart or hint is None else {"hint": hint}, False)
     reply = yield from request_flow(config, call)

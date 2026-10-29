@@ -34,7 +34,7 @@ from ._errors import (
     WaitTimeoutError,
     WebhookVerificationError,
 )
-from ._flow import MAX_RESPONSE_BYTES, MULTIPART_MAX_BYTES
+from ._flow import MAX_JOB_RESPONSE_BYTES, MAX_RESPONSE_BYTES, MULTIPART_MAX_BYTES
 from ._pagination import MAX_PAGES, AsyncPaginator, Page, Paginator
 from ._presets import (
     PRESETS,
@@ -133,6 +133,7 @@ __version__ = VERSION
 __all__ = [
     "DEFAULT_BASE_URL",
     "DEFAULT_TOLERANCE_S",
+    "MAX_JOB_RESPONSE_BYTES",
     "MAX_PAGES",
     "MAX_RESPONSE_BYTES",
     "MULTIPART_MAX_BYTES",

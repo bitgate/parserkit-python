@@ -161,7 +161,7 @@ class _Driver:
         response = self.http.send(request, stream=True, auth=None, follow_redirects=False)
         if call.stream and response.is_success:
             return Received(response.status_code, response.headers, response=response)
-        reader = _flow.BodyReader(response)
+        reader = _flow.BodyReader(response, call.max_bytes)
         try:
             if reader.complete:
                 for chunk in response.iter_bytes():
@@ -203,7 +203,7 @@ class _AsyncDriver:
         response = await self.http.send(request, stream=True, auth=None, follow_redirects=False)
         if call.stream and response.is_success:
             return Received(response.status_code, response.headers, response=response)
-        reader = _flow.BodyReader(response)
+        reader = _flow.BodyReader(response, call.max_bytes)
         try:
             if reader.complete:
                 async for chunk in response.aiter_bytes():
