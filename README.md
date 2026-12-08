@@ -111,6 +111,24 @@ job = client.parse(
 
 `client.schemas.from_sample("sample.pdf")` proposes a schema from one sample document.
 
+### Split and redact
+
+`mode="split"` cuts a pile of scanned documents into one PDF per document, named by type, date and sender, plus `index.xlsx` and `documents.zip`. `mode="redact"` burns black boxes over SSNs, tax IDs, account, card and routing numbers, IBANs, birth dates, names, addresses, phone numbers and emails, and rebuilds the PDF so nothing survives under the boxes. Neither takes a preset or schema.
+
+```python
+from typing import cast
+
+from parserkit import RedactData, SplitData
+
+split = client.parse("scans.pdf", mode="split")
+for part in cast(SplitData, split["data"])["parts"]:
+    client.files.download_to(split, f"split/{part['file']}", name=part["file"])
+
+redacted = client.parse("statement.pdf", mode="redact", redact_categories=["ssn", "account_number", "name"])
+client.files.download_to(redacted, "statement-redacted.pdf", name="redacted.pdf")
+print(cast(RedactData, redacted["data"])["categories"])
+```
+
 ## Files and uploads
 
 `file` takes a path (`str` or `pathlib.Path`), `bytes`, or a file opened in binary mode. Files up to 25 MB (25,000,000 bytes) go straight into the request. Bigger files are sent to a signed upload link first; `parse` does this for you, streaming from disk when you pass a path. The API takes up to 100 MB (100,000,000 bytes) per file and answers 413 `FILE_TOO_LARGE` for a bigger upload. Your key's daily upload allowance also applies; past it the API answers `RATE_LIMITED` with a `Retry-After` until midnight UTC.

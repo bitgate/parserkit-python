@@ -173,6 +173,29 @@ def test_checks_the_source_and_target() -> None:
         client.parse(b"x", preset="invoice", field_rules=[{"field": "total", "transform": "iso_currency"}])
 
 
+def test_sends_split_and_redact_jobs_without_a_target() -> None:
+    mock = Mock(json_response(job(mode="redact", preset=None)), json_response(job(mode="split", preset=None)))
+    client = mock.client()
+    client.parse(b"%PDF-1.7", file_name="statement.pdf", mode="redact", redact_categories=["ssn", "name"])
+    body = mock.calls[0].body
+    assert b'name="mode"\r\n\r\nredact' in body
+    assert b'name="redact_categories"\r\n\r\n["ssn", "name"]' in body
+    client.parse(file_url="https://example.com/pile.pdf", mode="split")
+    assert mock.calls[1].json() == {"file_url": "https://example.com/pile.pdf", "mode": "split"}
+
+
+def test_checks_the_mode() -> None:
+    client = Mock().client()
+    with pytest.raises(TypeError):
+        client.parse(b"x", mode="split", preset="invoice")
+    with pytest.raises(TypeError):
+        client.parse(b"x", preset="invoice", redact_categories=["ssn"])
+    with pytest.raises(TypeError):
+        client.parse(b"x", mode="split", redact_categories=["ssn"])
+    with pytest.raises(TypeError):
+        client.parse(b"x", mode="redact", redact_categories="ssn")  # type: ignore[arg-type]
+
+
 def test_reuses_one_idempotency_key_across_retries(clock: Clock) -> None:
     mock = Mock(api_error(503, "CONTAINER_UNAVAILABLE", "busy"), httpx.ConnectError("refused"), json_response(job()))
     mock.client().parse(file_url="https://example.com/a.pdf", preset="invoice")

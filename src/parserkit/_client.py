@@ -33,6 +33,8 @@ from ._types import (
     JobSummary,
     JsonSchema,
     OutputName,
+    ParseMode,
+    RedactCategory,
     Schema,
     Upload,
     UploadedFile,
@@ -251,17 +253,36 @@ def _parse_request(
 
 
 def _parse_fields(
+    mode: Optional[ParseMode],
     preset: Optional[Preset],
     schema_id: Optional[str],
     schema: Optional[JsonSchema],
     field_rules: Optional[List[FieldRule]],
+    redact_categories: Optional[Sequence[RedactCategory]],
     **settings: Any,
 ) -> Dict[str, Any]:
-    if sum(value is not None for value in (preset, schema_id, schema)) != 1:
+    targets = sum(value is not None for value in (preset, schema_id, schema))
+    if mode in ("split", "redact"):
+        if targets != 0:
+            raise TypeError(f"a {mode} job takes no preset, schema_id or schema")
+    elif targets != 1:
         raise TypeError("pass exactly one of preset, schema_id or schema")
     if field_rules is not None and schema is None:
         raise TypeError("field_rules go with an inline schema")
-    return _flow.given(preset=preset, schema_id=schema_id, schema=schema, field_rules=field_rules, **settings)
+    if redact_categories is not None and mode != "redact":
+        raise TypeError("redact_categories go with mode redact")
+    if isinstance(redact_categories, str):
+        raise TypeError("redact_categories takes a list of categories")
+    categories = None if redact_categories is None else list(redact_categories)
+    return _flow.given(
+        mode=mode,
+        preset=preset,
+        schema_id=schema_id,
+        schema=schema,
+        field_rules=field_rules,
+        redact_categories=categories,
+        **settings,
+    )
 
 
 def _list_query(limit: Optional[int], **extra: Any) -> Dict[str, Any]:
@@ -878,10 +899,12 @@ class Parserkit:
         upload_id: Optional[str] = None,
         file_name: Optional[str] = None,
         content_type: Optional[str] = None,
+        mode: Optional[ParseMode] = None,
         preset: Optional[Preset] = None,
         schema_id: Optional[str] = None,
         schema: Optional[JsonSchema] = None,
         field_rules: Optional[List[FieldRule]] = None,
+        redact_categories: Optional[Sequence[RedactCategory]] = None,
         password: Optional[str] = None,
         vault: Optional[bool] = None,
         gl_accounts: Optional[List[GlAccount]] = None,
@@ -898,15 +921,19 @@ class Parserkit:
     ) -> Job:
         """Parses one document: a file (path, bytes or binary file object), a file_url or an upload_id.
 
-        Files over 25 MB go through an upload link first. With wait (the default) it returns the finished job and
+        mode="split" cuts a pile of scans into one PDF per document and mode="redact" blacks out personal data
+        (redact_categories, default all); neither takes a preset or schema. Files over 25 MB go through an upload
+        link first. With wait (the default) it returns the finished job and
         raises JobFailedError when the job fails; with wait=False it returns the job as it stands, sends ?wait=0
         and ignores wait_s.
         """
         fields = _parse_fields(
+            mode,
             preset,
             schema_id,
             schema,
             field_rules,
+            redact_categories,
             password=password,
             vault=vault,
             gl_accounts=gl_accounts,
@@ -1446,10 +1473,12 @@ class AsyncParserkit:
         upload_id: Optional[str] = None,
         file_name: Optional[str] = None,
         content_type: Optional[str] = None,
+        mode: Optional[ParseMode] = None,
         preset: Optional[Preset] = None,
         schema_id: Optional[str] = None,
         schema: Optional[JsonSchema] = None,
         field_rules: Optional[List[FieldRule]] = None,
+        redact_categories: Optional[Sequence[RedactCategory]] = None,
         password: Optional[str] = None,
         vault: Optional[bool] = None,
         gl_accounts: Optional[List[GlAccount]] = None,
@@ -1466,15 +1495,19 @@ class AsyncParserkit:
     ) -> Job:
         """Parses one document: a file (path, bytes or binary file object), a file_url or an upload_id.
 
-        Files over 25 MB go through an upload link first. With wait (the default) it returns the finished job and
+        mode="split" cuts a pile of scans into one PDF per document and mode="redact" blacks out personal data
+        (redact_categories, default all); neither takes a preset or schema. Files over 25 MB go through an upload
+        link first. With wait (the default) it returns the finished job and
         raises JobFailedError when the job fails; with wait=False it returns the job as it stands, sends ?wait=0
         and ignores wait_s.
         """
         fields = _parse_fields(
+            mode,
             preset,
             schema_id,
             schema,
             field_rules,
+            redact_categories,
             password=password,
             vault=vault,
             gl_accounts=gl_accounts,

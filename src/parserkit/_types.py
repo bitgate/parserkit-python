@@ -7,11 +7,56 @@ from ._presets import Preset
 
 JobStatus = Literal["queued", "running", "succeeded", "failed"]
 JobSource = Literal["api", "inbox", "sample", "workbench", "mcp", "tool"]
-JobMode = Literal["parse", "schema_from_sample"]
+JobMode = Literal["parse", "schema_from_sample", "split", "redact"]
+ParseMode = Literal["parse", "split", "redact"]
 FileKind = Literal["pdf", "image", "tiff", "heic", "docx", "xlsx", "csv", "html", "text", "eml", "msg", "zip"]
 DocumentOrigin = Literal["file", "attachment", "body", "zip_entry"]
 VerificationStatus = Literal["verified", "partial", "unverified", "discrepancy"]
-OutputName = Literal["output.json", "output.xlsx", "output.csv", "quickbooks.csv", "xero.csv", "searchable.pdf"]
+OutputName = Union[
+    Literal[
+        "output.json",
+        "output.xlsx",
+        "output.csv",
+        "quickbooks.csv",
+        "xero.csv",
+        "searchable.pdf",
+        "redacted.pdf",
+        "redactions.csv",
+        "index.xlsx",
+        "documents.zip",
+    ],
+    str,
+]
+"""A split also names one PDF per document (01-invoice-2024-05-01-acme-corp.pdf) and preview-01.jpg and on."""
+RedactCategory = Literal[
+    "ssn",
+    "tax_id",
+    "account_number",
+    "card_number",
+    "routing_number",
+    "iban",
+    "birth_date",
+    "name",
+    "address",
+    "phone",
+    "email",
+]
+SplitDocumentType = Literal[
+    "invoice",
+    "receipt",
+    "bank_statement",
+    "credit_card_statement",
+    "letter",
+    "form",
+    "contract",
+    "tax_form",
+    "payslip",
+    "purchase_order",
+    "bill_of_lading",
+    "id_document",
+    "check",
+    "other",
+]
 WebhookStatus = Literal["pending", "delivered", "failed"]
 FieldOrigin = Literal["text", "table", "vision", "repair", "barcode", "rule", "derived"]
 FieldCheck = Literal["math", "checksum", "text", "ocr", "agreement"]
@@ -291,6 +336,40 @@ class GlAccount(_GlAccount, total=False):
 class SchemaFromSampleData(TypedDict):
     schema: JsonSchema
     sample: Dict[str, Any]
+
+
+class SplitPart(TypedDict):
+    file: str
+    """The document's PDF in the job's outputs."""
+    preview: str
+    """Its first page as a 400 px wide JPEG in the job's outputs."""
+    type: SplitDocumentType
+    title: Optional[str]
+    date: Optional[str]
+    party: Optional[str]
+    reference: Optional[str]
+    first_page: int
+    last_page: int
+    pages: int
+
+
+class SplitData(TypedDict):
+    """A split job's data."""
+
+    parts: List[SplitPart]
+
+
+class RedactedPage(TypedDict):
+    page: int
+    redactions: int
+
+
+class RedactData(TypedDict):
+    """A redact job's data; pages lists only the pages with at least one box."""
+
+    redactions: int
+    categories: Dict[RedactCategory, int]
+    pages: List[RedactedPage]
 
 
 class Deleted(TypedDict):
