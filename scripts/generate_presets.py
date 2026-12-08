@@ -1,6 +1,6 @@
 """Writes src/parserkit/_presets.py from spec/presets.json and spec/preset-types.json.
 
-Run `python scripts/generate_presets.py` to refresh, or with `--check` to fail when the file is stale.
+Run `uv run python scripts/generate_presets.py` to refresh, or with `--check` to fail when the file is stale.
 """
 
 from __future__ import annotations
@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import keyword
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List
@@ -123,8 +124,22 @@ def render() -> str:
     return "\n\n\n".join(["\n".join(header), *generator.bodies.values()]) + "\n"
 
 
+# The formatter owns line length, so the file is written the way ruff format leaves it
+def formatted(source: str) -> str:
+    result = subprocess.run(
+        [sys.executable, "-m", "ruff", "format", "--stdin-filename", str(OUTPUT), "-"],
+        input=source,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SystemExit(f"ruff format failed on the generated file: {result.stderr.strip()}")
+    return result.stdout
+
+
 def main() -> None:
-    output = render()
+    output = formatted(render())
     if "--check" in sys.argv:
         if OUTPUT.read_text(encoding="utf-8") != output:
             raise SystemExit(

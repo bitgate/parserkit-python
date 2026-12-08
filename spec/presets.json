@@ -1,5 +1,5 @@
 {
-  "source": "bitgate/parserkit@faf3108db6bfd1b6272b8fdc36dc0238fad02a14 container/src/presets",
+  "source": "bitgate/parserkit@4e853d0871696d4e941e49193671667d5136ce76 container/src/presets",
   "presets": {
     "invoice": {
       "type": "object",
@@ -359,7 +359,7 @@
             "number",
             "null"
           ],
-          "description": "Amount already paid"
+          "description": "Amount already paid on this invoice; never a previous or unpaid balance carried in from earlier invoices"
         },
         "amount_due": {
           "type": [
@@ -1257,7 +1257,7 @@
         },
         "skills": {
           "type": "array",
-          "description": "Skills",
+          "description": "Skills, one skill per item",
           "items": {
             "type": "string"
           }
@@ -2295,6 +2295,731 @@
       },
       "required": [
         "tables"
+      ],
+      "additionalProperties": false
+    },
+    "rent_roll": {
+      "type": "object",
+      "description": "A rent roll",
+      "properties": {
+        "property": {
+          "type": "object",
+          "description": "The property",
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Property name"
+            },
+            "address": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Property address on one line"
+            }
+          },
+          "required": [
+            "name",
+            "address"
+          ],
+          "additionalProperties": false
+        },
+        "as_of_date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The date the rent roll is as of",
+          "format": "date"
+        },
+        "currency": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Currency of the rents",
+          "format": "currency"
+        },
+        "units": {
+          "type": "array",
+          "description": "Every unit row in printed order, vacant units included; never a subtotal, total or summary row",
+          "items": {
+            "type": "object",
+            "properties": {
+              "unit": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Unit number or name"
+              },
+              "unit_type": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Unit type or floor plan, like 2BR/1BA"
+              },
+              "tenant": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Tenant or resident name"
+              },
+              "status": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "occupied",
+                  "vacant",
+                  "notice",
+                  "other",
+                  null
+                ],
+                "description": "occupied, vacant, notice when the tenant gave notice, other for a model, down or admin unit"
+              },
+              "sqft": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Square feet"
+              },
+              "lease_start": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Lease start date",
+                "format": "date"
+              },
+              "lease_end": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Lease end or expiration date",
+                "format": "date"
+              },
+              "move_in": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Move-in date",
+                "format": "date"
+              },
+              "market_rent": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Market rent per month"
+              },
+              "monthly_rent": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Rent the tenant pays per month, the actual or lease rent"
+              },
+              "deposit": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Security deposit held"
+              },
+              "balance": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Balance owed or past due, negative for a prepayment"
+              }
+            },
+            "required": [
+              "unit",
+              "unit_type",
+              "tenant",
+              "status",
+              "sqft",
+              "lease_start",
+              "lease_end",
+              "move_in",
+              "market_rent",
+              "monthly_rent",
+              "deposit",
+              "balance"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "total_units": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Number of units the totals count"
+        },
+        "total_sqft": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total square feet"
+        },
+        "total_market_rent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total market rent"
+        },
+        "total_monthly_rent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total monthly rent"
+        },
+        "total_deposits": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total deposits"
+        },
+        "total_balance": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total balance owed"
+        }
+      },
+      "required": [
+        "property",
+        "as_of_date",
+        "currency",
+        "units",
+        "total_units",
+        "total_sqft",
+        "total_market_rent",
+        "total_monthly_rent",
+        "total_deposits",
+        "total_balance"
+      ],
+      "additionalProperties": false
+    },
+    "operating_statement": {
+      "type": "object",
+      "description": "A trailing twelve months (T12) operating statement",
+      "properties": {
+        "property": {
+          "type": "object",
+          "description": "The property",
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Property name"
+            },
+            "address": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Property address on one line"
+            }
+          },
+          "required": [
+            "name",
+            "address"
+          ],
+          "additionalProperties": false
+        },
+        "period_start": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "First day of the period",
+          "format": "date"
+        },
+        "period_end": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Last day of the period",
+          "format": "date"
+        },
+        "currency": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Currency of the amounts",
+          "format": "currency"
+        },
+        "months": {
+          "type": "array",
+          "description": "The month column headings in printed order, like Jan 2025",
+          "items": {
+            "type": "string"
+          }
+        },
+        "line_items": {
+          "type": "array",
+          "description": "Every printed line with amounts in order, totals and results included; never a heading without amounts",
+          "items": {
+            "type": "object",
+            "properties": {
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Line name as printed, like Gross Potential Rent or Total Payroll"
+              },
+              "section": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "income",
+                  "expense",
+                  "other",
+                  null
+                ],
+                "description": "income, expense, or other for lines below net operating income like debt service or capital expenses"
+              },
+              "kind": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "item",
+                  "total",
+                  "result",
+                  null
+                ],
+                "description": "item for a line with its own amounts, total for a subtotal or total of lines above it, result for net operating income, net income or cash flow"
+              },
+              "month_1": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Amount in the first month column"
+              },
+              "month_2": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Amount in the second month column"
+              },
+              "month_3": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Amount in the third month column"
+              },
+              "month_4": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Amount in the fourth month column"
+              },
+              "month_5": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Amount in the fifth month column"
+              },
+              "month_6": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Amount in the sixth month column"
+              },
+              "month_7": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Amount in the seventh month column"
+              },
+              "month_8": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Amount in the eighth month column"
+              },
+              "month_9": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Amount in the ninth month column"
+              },
+              "month_10": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Amount in the tenth month column"
+              },
+              "month_11": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Amount in the eleventh month column"
+              },
+              "month_12": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Amount in the twelfth month column"
+              },
+              "total": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "The total or annual column"
+              }
+            },
+            "required": [
+              "description",
+              "section",
+              "kind",
+              "month_1",
+              "month_2",
+              "month_3",
+              "month_4",
+              "month_5",
+              "month_6",
+              "month_7",
+              "month_8",
+              "month_9",
+              "month_10",
+              "month_11",
+              "month_12",
+              "total"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "total_income": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total income for the period"
+        },
+        "total_expenses": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total operating expenses for the period"
+        },
+        "net_operating_income": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Net operating income for the period"
+        }
+      },
+      "required": [
+        "property",
+        "period_start",
+        "period_end",
+        "currency",
+        "months",
+        "line_items",
+        "total_income",
+        "total_expenses",
+        "net_operating_income"
+      ],
+      "additionalProperties": false
+    },
+    "tax_form": {
+      "type": "object",
+      "description": "A US tax information form: W-2, 1099 or Schedule K-1",
+      "properties": {
+        "form_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "W-2",
+            "1099-NEC",
+            "1099-MISC",
+            "1099-INT",
+            "1099-DIV",
+            "1099-R",
+            "1099-K",
+            "1099-G",
+            "K-1 1065",
+            "K-1 1120-S",
+            "K-1 1041",
+            "other",
+            null
+          ],
+          "description": "Which form this is"
+        },
+        "tax_year": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Tax year the form reports"
+        },
+        "corrected": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "The CORRECTED box is checked"
+        },
+        "payer": {
+          "type": "object",
+          "description": "The W-2 employer, the 1099 payer or filer, or the partnership, S corporation, estate or trust issuing a K-1",
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Name"
+            },
+            "tin": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "TIN, EIN or SSN as printed, masked digits included"
+            },
+            "address": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Full address on one line"
+            }
+          },
+          "required": [
+            "name",
+            "tin",
+            "address"
+          ],
+          "additionalProperties": false
+        },
+        "recipient": {
+          "type": "object",
+          "description": "The W-2 employee, the 1099 recipient, or the partner, shareholder or beneficiary of a K-1",
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Name"
+            },
+            "tin": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "TIN, EIN or SSN as printed, masked digits included"
+            },
+            "address": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Full address on one line"
+            }
+          },
+          "required": [
+            "name",
+            "tin",
+            "address"
+          ],
+          "additionalProperties": false
+        },
+        "account_number": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Account number or control number"
+        },
+        "boxes": {
+          "type": "array",
+          "description": "The boxes filled in with an amount or an entry, in printed order; never an empty box, and one copy when the page prints several copies of the form",
+          "items": {
+            "type": "object",
+            "properties": {
+              "form": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "W-2",
+                  "1099-NEC",
+                  "1099-MISC",
+                  "1099-INT",
+                  "1099-DIV",
+                  "1099-R",
+                  "1099-K",
+                  "1099-G",
+                  "K-1 1065",
+                  "K-1 1120-S",
+                  "K-1 1041",
+                  "other",
+                  null
+                ],
+                "description": "The form this box belongs to"
+              },
+              "box": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Box number or letter as printed, like 1, 12a or 14"
+              },
+              "code": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Code printed in the box, like D in box 12a or A in K-1 box 11"
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The box label, or the entry's own label in an Other box"
+              },
+              "amount": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Dollar amount in the box"
+              },
+              "text": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Anything else the box holds: a checked mark, a state, an id or STMT"
+              }
+            },
+            "required": [
+              "form",
+              "box",
+              "code",
+              "description",
+              "amount",
+              "text"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "capital_account": {
+          "type": "object",
+          "description": "Item L of a Schedule K-1 (Form 1065), the partner's capital account analysis",
+          "properties": {
+            "beginning": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "Beginning capital account"
+            },
+            "contributed": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "Capital contributed during the year"
+            },
+            "net_income": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "Current year net income (loss)"
+            },
+            "other_increase": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "Other increase (decrease)"
+            },
+            "withdrawals": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "Withdrawals and distributions, the number only: the form prints the parentheses around the field"
+            },
+            "ending": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "Ending capital account"
+            }
+          },
+          "required": [
+            "beginning",
+            "contributed",
+            "net_income",
+            "other_increase",
+            "withdrawals",
+            "ending"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "form_type",
+        "tax_year",
+        "corrected",
+        "payer",
+        "recipient",
+        "account_number",
+        "boxes",
+        "capital_account"
       ],
       "additionalProperties": false
     }
