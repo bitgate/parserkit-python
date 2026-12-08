@@ -47,5 +47,22 @@
     "": "GenericTableData",
     "tables[]": "ExtractedTable",
     "tables[].columns[]": "TableColumn"
+  },
+  "rent_roll": {
+    "": "RentRollData",
+    "property": "Property",
+    "units[]": "RentRollUnit"
+  },
+  "operating_statement": {
+    "": "OperatingStatementData",
+    "property": "Property",
+    "line_items[]": "OperatingStatementLine"
+  },
+  "tax_form": {
+    "": "TaxFormData",
+    "payer": "TaxParty",
+    "recipient": "TaxParty",
+    "boxes[]": "TaxBox",
+    "capital_account": "CapitalAccount"
   }
 }

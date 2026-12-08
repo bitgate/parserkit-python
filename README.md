@@ -88,7 +88,7 @@ print(len(statement["transactions"]), "transactions,", job["verification_status"
 broken = [c for c in job["verification"]["checks"] if c["kind"] == "running_balance" and c["status"] == "fail"]
 ```
 
-Presets: `invoice`, `receipt`, `bank_statement`, `purchase_order`, `bill_of_lading`, `resume`, `generic_table`. Each one's data type is exported (`InvoiceData`, `ReceiptData`, `BankStatementData`, ...).
+Presets: `invoice`, `receipt`, `bank_statement`, `purchase_order`, `bill_of_lading`, `resume`, `generic_table`, `rent_roll`, `operating_statement` (T12), `tax_form` (W-2, 1099, K-1). Each one's data type is exported (`InvoiceData`, `ReceiptData`, `BankStatementData`, ...).
 
 ### Your own schema
 
@@ -157,7 +157,7 @@ The link is signed: an expired or rejected one is refreshed through `jobs.get` o
 
 ### Downloads
 
-Outputs (`output.json`, `output.xlsx`, `output.csv`, `quickbooks.csv`, `xero.csv`) come as signed links. Treat them like secrets.
+Outputs (`output.json`, `output.xlsx`, `output.csv`, `quickbooks.csv`, `xero.csv`, and `searchable.pdf` when pages were scanned) come as signed links. Treat them like secrets.
 
 ```python
 data = client.files.download(job, "output.xlsx")  # a bytearray

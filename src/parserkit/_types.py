@@ -6,12 +6,12 @@ from typing import IO, Any, Dict, List, Literal, Optional, TypedDict, Union
 from ._presets import Preset
 
 JobStatus = Literal["queued", "running", "succeeded", "failed"]
-JobSource = Literal["api", "inbox", "sample", "workbench", "mcp"]
+JobSource = Literal["api", "inbox", "sample", "workbench", "mcp", "tool"]
 JobMode = Literal["parse", "schema_from_sample"]
 FileKind = Literal["pdf", "image", "tiff", "heic", "docx", "xlsx", "csv", "html", "text", "eml", "msg", "zip"]
 DocumentOrigin = Literal["file", "attachment", "body", "zip_entry"]
 VerificationStatus = Literal["verified", "partial", "unverified", "discrepancy"]
-OutputName = Literal["output.json", "output.xlsx", "output.csv", "quickbooks.csv", "xero.csv"]
+OutputName = Literal["output.json", "output.xlsx", "output.csv", "quickbooks.csv", "xero.csv", "searchable.pdf"]
 WebhookStatus = Literal["pending", "delivered", "failed"]
 FieldOrigin = Literal["text", "table", "vision", "repair", "barcode", "rule", "derived"]
 FieldCheck = Literal["math", "checksum", "text", "ocr", "agreement"]
