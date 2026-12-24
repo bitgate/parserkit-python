@@ -55,6 +55,8 @@ It takes the same sources as `parse`, a URL for example:
 result = client.markdown(file_url="https://example.com/annual-report.pdf")
 ```
 
+Charts and photos come with a short description in words. Pass `describe_figures=False` to get only the text printed on the page. Both loaders below take it too.
+
 A ZIP or an email with attachments gives several documents. `markdown` joins them and `documents` has each one:
 
 ```python

@@ -27,11 +27,13 @@ class ParserkitReader(BasePydanticReader):
     """Reads documents as Markdown: one Document per page, or one per file with split_by_page=False.
 
     Works on its own and as a file_extractor of SimpleDirectoryReader. A ZIP or an email can hold several files.
+    Charts and photos get a short written description; describe_figures=False keeps only the text printed on the page.
     Reads PARSERKIT_API_KEY when api_key is not passed.
     """
 
     is_remote: bool = True
     split_by_page: bool = True
+    describe_figures: Optional[bool] = None
     password: Optional[str] = Field(default=None, repr=False, exclude=True)
     vault: Optional[bool] = None
     wait_timeout: float = DEFAULT_WAIT_TIMEOUT_S
@@ -91,7 +93,12 @@ class ParserkitReader(BasePydanticReader):
         return self._documents(result, source, extra_info)
 
     def _settings(self) -> Dict[str, Any]:
-        return {"password": self.password, "vault": self.vault, "wait_timeout": self.wait_timeout}
+        return {
+            "describe_figures": self.describe_figures,
+            "password": self.password,
+            "vault": self.vault,
+            "wait_timeout": self.wait_timeout,
+        }
 
     def _documents(
         self, result: MarkdownResult, source: Optional[str], extra_info: Optional[Dict[str, Any]]

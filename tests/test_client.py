@@ -322,6 +322,22 @@ def test_parses_to_markdown_without_a_target() -> None:
     assert mock.calls[0].json() == {"file_url": "https://example.com/letter.docx", "mode": "markdown"}
 
 
+def test_sends_describe_figures_with_markdown_only() -> None:
+    mock = Mock(json_response(markdown_job(LETTER)), json_response(markdown_job(LETTER)))
+    client = mock.client()
+    client.markdown(b"%PDF-1.7", describe_figures=False)
+    assert b'name="describe_figures"\r\n\r\nfalse' in mock.calls[0].body
+
+    url = "https://example.com/letter.docx"
+    client.parse(file_url=url, mode="markdown", describe_figures=True)
+    assert mock.calls[1].json() == {"file_url": url, "mode": "markdown", "describe_figures": True}
+
+    targets: List[Any] = [{"preset": "invoice"}, {"mode": "split"}, {"mode": "redact"}]
+    for target in targets:
+        with pytest.raises(TypeError, match="describe_figures goes with mode markdown"):
+            client.parse(b"x", describe_figures=False, **target)
+
+
 def test_reuses_one_idempotency_key_across_retries(clock: Clock) -> None:
     mock = Mock(api_error(503, "CONTAINER_UNAVAILABLE", "busy"), httpx.ConnectError("refused"), json_response(job()))
     mock.client().parse(file_url="https://example.com/a.pdf", preset="invoice")

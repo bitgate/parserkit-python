@@ -97,6 +97,7 @@ def test_passes_its_options_on(monkeypatch: pytest.MonkeyPatch) -> None:
     ParserkitLoader(
         file_url="https://example.com/download?id=7",
         file_name="letter.docx",
+        describe_figures=False,
         password="s3cret",
         vault=True,
         api_key=other_key,
@@ -108,6 +109,7 @@ def test_passes_its_options_on(monkeypatch: pytest.MonkeyPatch) -> None:
         "file_url": "https://example.com/download?id=7",
         "file_name": "letter.docx",
         "mode": "markdown",
+        "describe_figures": False,
         "password": "s3cret",
         "vault": True,
     }

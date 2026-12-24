@@ -56,10 +56,11 @@ def test_raises_job_failed() -> None:
 def test_gives_the_markdown_of_every_document(clock: Clock) -> None:
     running = markdown_job(status="running")
     mock = Mock(json_response(running, 202, {"retry-after": "2"}), json_response(markdown_job(REPORT, LETTER)))
-    result = run(mock.async_client().markdown(b"PK", file_name="october.zip", vault=True))
+    result = run(mock.async_client().markdown(b"PK", file_name="october.zip", describe_figures=False, vault=True))
     assert result["markdown"] == "# Report\n\nRevenue was $1,204.\n\nDear Ann,"
     assert [document["name"] for document in result["documents"]] == ["report.pdf", "letter.docx"]
     assert b'name="mode"\r\n\r\nmarkdown' in mock.calls[0].body
+    assert b'name="describe_figures"\r\n\r\nfalse' in mock.calls[0].body
     assert b'name="vault"\r\n\r\ntrue' in mock.calls[0].body
     assert clock.sleeps[0] == 2
 

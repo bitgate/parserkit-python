@@ -90,7 +90,9 @@ def test_reads_from_an_fsspec_file_system(monkeypatch: pytest.MonkeyPatch, aio: 
 def test_passes_its_options_on(monkeypatch: pytest.MonkeyPatch) -> None:
     mock = Mock(json_response(markdown_job(LETTER))).install(monkeypatch)
     other_key = API_KEY[::-1]
-    reader = ParserkitReader(password="s3cret", vault=True, api_key=other_key, base_url="http://localhost:8787")
+    reader = ParserkitReader(
+        describe_figures=False, password="s3cret", vault=True, api_key=other_key, base_url="http://localhost:8787"
+    )
     # SimpleDirectoryReader pickles the reader for its num_workers
     pickle.loads(pickle.dumps(reader)).load_data(file_url="https://example.com/download?id=7", file_name="letter.docx")
     assert mock.calls[0].url == "http://localhost:8787/v1/parse?wait=60"
@@ -99,6 +101,7 @@ def test_passes_its_options_on(monkeypatch: pytest.MonkeyPatch) -> None:
         "file_url": "https://example.com/download?id=7",
         "file_name": "letter.docx",
         "mode": "markdown",
+        "describe_figures": False,
         "password": "s3cret",
         "vault": True,
     }

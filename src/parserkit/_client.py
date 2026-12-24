@@ -262,6 +262,7 @@ def _parse_fields(
     field_rules: Optional[List[FieldRule]],
     redact_categories: Optional[Sequence[RedactCategory]],
     e_invoice: Optional[EInvoiceOptions],
+    describe_figures: Optional[bool],
     **settings: Any,
 ) -> Dict[str, Any]:
     targets = sum(value is not None for value in (preset, schema_id, schema))
@@ -278,6 +279,8 @@ def _parse_fields(
         raise TypeError("redact_categories takes a list of categories")
     if e_invoice is not None and preset != "invoice":
         raise TypeError("e_invoice goes with preset invoice")
+    if describe_figures is not None and mode != "markdown":
+        raise TypeError("describe_figures goes with mode markdown")
     categories = None if redact_categories is None else list(redact_categories)
     return _flow.given(
         mode=mode,
@@ -287,6 +290,7 @@ def _parse_fields(
         field_rules=field_rules,
         redact_categories=categories,
         e_invoice=e_invoice,
+        describe_figures=describe_figures,
         **settings,
     )
 
@@ -912,6 +916,7 @@ class Parserkit:
         field_rules: Optional[List[FieldRule]] = None,
         redact_categories: Optional[Sequence[RedactCategory]] = None,
         e_invoice: Optional[EInvoiceOptions] = None,
+        describe_figures: Optional[bool] = None,
         password: Optional[str] = None,
         vault: Optional[bool] = None,
         gl_accounts: Optional[List[GlAccount]] = None,
@@ -942,6 +947,7 @@ class Parserkit:
             field_rules,
             redact_categories,
             e_invoice,
+            describe_figures,
             password=password,
             vault=vault,
             gl_accounts=gl_accounts,
@@ -974,6 +980,7 @@ class Parserkit:
         upload_id: Optional[str] = None,
         file_name: Optional[str] = None,
         content_type: Optional[str] = None,
+        describe_figures: Optional[bool] = None,
         password: Optional[str] = None,
         vault: Optional[bool] = None,
         retain_source: Optional[bool] = None,
@@ -988,7 +995,8 @@ class Parserkit:
         """Turns a document into Markdown: a file (path, bytes or binary file object), a file_url or an upload_id.
 
         Waits for the result like parse and raises JobFailedError when the job fails. A ZIP or an email can hold
-        several documents: markdown and pages have them all in order, documents has each one on its own.
+        several documents: markdown and pages have them all in order, documents has each one on its own. Charts and
+        photos get a short written description; describe_figures=False keeps only the text printed on the page.
         """
         job = self.parse(
             file,
@@ -997,6 +1005,7 @@ class Parserkit:
             file_name=file_name,
             content_type=content_type,
             mode="markdown",
+            describe_figures=describe_figures,
             password=password,
             vault=vault,
             retain_source=retain_source,
@@ -1532,6 +1541,7 @@ class AsyncParserkit:
         field_rules: Optional[List[FieldRule]] = None,
         redact_categories: Optional[Sequence[RedactCategory]] = None,
         e_invoice: Optional[EInvoiceOptions] = None,
+        describe_figures: Optional[bool] = None,
         password: Optional[str] = None,
         vault: Optional[bool] = None,
         gl_accounts: Optional[List[GlAccount]] = None,
@@ -1562,6 +1572,7 @@ class AsyncParserkit:
             field_rules,
             redact_categories,
             e_invoice,
+            describe_figures,
             password=password,
             vault=vault,
             gl_accounts=gl_accounts,
@@ -1594,6 +1605,7 @@ class AsyncParserkit:
         upload_id: Optional[str] = None,
         file_name: Optional[str] = None,
         content_type: Optional[str] = None,
+        describe_figures: Optional[bool] = None,
         password: Optional[str] = None,
         vault: Optional[bool] = None,
         retain_source: Optional[bool] = None,
@@ -1608,7 +1620,8 @@ class AsyncParserkit:
         """Turns a document into Markdown: a file (path, bytes or binary file object), a file_url or an upload_id.
 
         Waits for the result like parse and raises JobFailedError when the job fails. A ZIP or an email can hold
-        several documents: markdown and pages have them all in order, documents has each one on its own.
+        several documents: markdown and pages have them all in order, documents has each one on its own. Charts and
+        photos get a short written description; describe_figures=False keeps only the text printed on the page.
         """
         job = await self.parse(
             file,
@@ -1617,6 +1630,7 @@ class AsyncParserkit:
             file_name=file_name,
             content_type=content_type,
             mode="markdown",
+            describe_figures=describe_figures,
             password=password,
             vault=vault,
             retain_source=retain_source,

@@ -19,6 +19,7 @@ class ParserkitLoader(BaseLoader):
     """Loads a document as Markdown: a file (path, bytes or binary file object), a file_url or an upload_id.
 
     Gives one Document per page, or one per file with mode="single". A ZIP or an email can hold several files.
+    Charts and photos get a short written description; describe_figures=False keeps only the text printed on the page.
     Reads PARSERKIT_API_KEY when api_key is not passed.
     """
 
@@ -30,6 +31,7 @@ class ParserkitLoader(BaseLoader):
         upload_id: Optional[str] = None,
         file_name: Optional[str] = None,
         mode: Literal["page", "single"] = "page",
+        describe_figures: Optional[bool] = None,
         password: Optional[str] = None,
         vault: Optional[bool] = None,
         wait_timeout: float = DEFAULT_WAIT_TIMEOUT_S,
@@ -46,6 +48,7 @@ class ParserkitLoader(BaseLoader):
             "file_url": file_url,
             "upload_id": upload_id,
             "file_name": file_name,
+            "describe_figures": describe_figures,
             "password": password,
             "vault": vault,
             "wait_timeout": wait_timeout,
