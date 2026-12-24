@@ -105,7 +105,7 @@ extractor = {".pdf": reader, ".docx": reader, ".xlsx": reader}
 documents = SimpleDirectoryReader("reports", file_extractor=extractor, raise_on_error=True).load_data()
 ```
 
-You get one `Document` per page, or one per file with `split_by_page=False`, with the metadata above. The LLM sees the file and page with each text; the rest stays in the metadata.
+You get one `Document` per page, blank pages left out, or one per file with `split_by_page=False`, with the metadata above. The LLM sees the file and page with each text; the rest stays in the metadata.
 
 ## Verification
 
