@@ -1083,11 +1083,19 @@ def _markdown_document(job: Job, document: JobDocument) -> MarkdownDocument:
     }
 
 
+# As in output.md, a document among several starts with a comment that names it
+def _named_markdown(document: MarkdownDocument) -> str:
+    name = document["name"].replace("--", "- -")
+    return f"<!-- file: {name} -->\n\n{document['markdown']}"
+
+
 def markdown_of(job: Job) -> MarkdownResult:
     _document_indexes(job)
     documents = [_markdown_document(job, document) for document in job["documents"]]
+    several = len(documents) > 1
+    texts = [_named_markdown(document) if several else document["markdown"] for document in documents]
     return {
-        "markdown": "\n\n".join(document["markdown"] for document in documents),
+        "markdown": "\n\n".join(texts),
         "pages": [page for document in documents for page in document["pages"]],
         "documents": documents,
         "job": job,

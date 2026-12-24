@@ -458,6 +458,7 @@ class MarkdownPage(TypedDict):
 class MarkdownData(TypedDict):
     """A markdown job's data."""
 
+    #: The whole text. A paragraph or table that runs over a page end is whole here; each page has its own part.
     markdown: str
     #: A workbook has one per sheet; Word, HTML and email text have one in total.
     pages: List[MarkdownPage]
@@ -471,7 +472,8 @@ class MarkdownDocument(MarkdownData):
 
 
 class MarkdownResult(MarkdownData):
-    #: The documents of the file, each with its own Markdown; markdown and pages above hold them all in order.
+    #: The documents of the file, each with its own Markdown. pages above has the pages of all of them, and markdown
+    #: joins them, each under a comment with its name (<!-- file: report.pdf -->) when there are several.
     documents: List[MarkdownDocument]
     job: Job
 

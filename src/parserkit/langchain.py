@@ -18,7 +18,8 @@ except ImportError as error:
 class ParserkitLoader(BaseLoader):
     """Loads a document as Markdown: a file (path, bytes or binary file object), a file_url or an upload_id.
 
-    Gives one Document per page, or one per file with mode="single". A ZIP or an email can hold several files.
+    Gives one Document per page, blank pages left out. mode="single" gives one per file, where a table that runs over
+    a page end is whole. A ZIP or an email can hold several files.
     Charts and photos get a short written description; describe_figures=False keeps only the text printed on the page.
     Reads PARSERKIT_API_KEY when api_key is not passed.
     """

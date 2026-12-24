@@ -49,6 +49,8 @@ Each page has:
 | `header`, `footer` | The page's running header and footer, like a letterhead or a page number, or `None`. They are not part of `markdown`. |
 | `unconfirmed_numbers` | The numbers we couldn't find in the page's own text. |
 
+A paragraph or table that runs over a page end is whole in `result["markdown"]`; each page has its own part.
+
 It takes the same sources as `parse`, a URL for example:
 
 ```python
@@ -57,7 +59,7 @@ result = client.markdown(file_url="https://example.com/annual-report.pdf")
 
 Charts and photos come with a short description in words. Pass `describe_figures=False` to get only the text printed on the page. Both loaders below take it too.
 
-A ZIP or an email with attachments gives several documents. `markdown` joins them and `documents` has each one:
+A ZIP or an email with attachments gives several documents. `markdown` joins them, each under a `<!-- file: name -->` line, and `documents` has each one:
 
 ```python
 from pathlib import Path
@@ -81,7 +83,7 @@ for document in ParserkitLoader("annual-report.pdf").lazy_load():
     print(document.metadata["page"], document.page_content)
 ```
 
-You get one `Document` per page, or one per file with `mode="single"`. The loader takes the same sources as `parse`, and `alazy_load` runs on the async client.
+You get one `Document` per page, blank pages left out, or one per file with `mode="single"`. The loader takes the same sources as `parse`, and `alazy_load` runs on the async client.
 
 The metadata has `source`, `file_name`, `page`, `pages`, `verification_status`, `unconfirmed_numbers` (one string, like `1,204; 88`) and, when the page has them, `header` and `footer`.
 

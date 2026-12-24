@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, List
 
 import pytest
-from conftest import API_KEY, LETTER, REPORT, Mock, json_response, markdown_job
+from conftest import API_KEY, LETTER, REPORT, Mock, json_response, markdown_document, markdown_job, markdown_page
 from langchain_core.document_loaders import BaseLoader
 from langchain_core.documents import Document
 
@@ -63,6 +63,21 @@ def test_loads_one_document_per_file(monkeypatch: pytest.MonkeyPatch) -> None:
                 "unconfirmed_numbers": "",
             },
         ),
+    ]
+
+
+def test_leaves_out_blank_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    pages = [markdown_page(1, ""), markdown_page(2, " \n", footer="Page 2 of 3"), markdown_page(3, "Dear Ann,")]
+    letter, blank = (
+        markdown_document(0, "letter.pdf", "pdf", *pages),
+        markdown_document(1, "blank.pdf", "pdf", pages[0]),
+    )
+    Mock(*[json_response(markdown_job(letter, blank)) for _ in range(2)]).install(monkeypatch)
+
+    (page,) = ParserkitLoader(b"PK").load()
+    assert (page.page_content, page.metadata["page"], page.metadata["pages"]) == ("Dear Ann,", 3, 3)
+    assert [document.metadata["file_name"] for document in ParserkitLoader(b"PK", mode="single").load()] == [
+        "letter.pdf"
     ]
 
 

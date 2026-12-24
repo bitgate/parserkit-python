@@ -995,8 +995,9 @@ class Parserkit:
         """Turns a document into Markdown: a file (path, bytes or binary file object), a file_url or an upload_id.
 
         Waits for the result like parse and raises JobFailedError when the job fails. A ZIP or an email can hold
-        several documents: markdown and pages have them all in order, documents has each one on its own. Charts and
-        photos get a short written description; describe_figures=False keeps only the text printed on the page.
+        several documents: markdown joins them, each under a comment with its name, and documents has each one on its
+        own. Charts and photos get a short written description; describe_figures=False keeps only the text printed on
+        the page.
         """
         job = self.parse(
             file,
@@ -1620,8 +1621,9 @@ class AsyncParserkit:
         """Turns a document into Markdown: a file (path, bytes or binary file object), a file_url or an upload_id.
 
         Waits for the result like parse and raises JobFailedError when the job fails. A ZIP or an email can hold
-        several documents: markdown and pages have them all in order, documents has each one on its own. Charts and
-        photos get a short written description; describe_figures=False keeps only the text printed on the page.
+        several documents: markdown joins them, each under a comment with its name, and documents has each one on its
+        own. Charts and photos get a short written description; describe_figures=False keeps only the text printed on
+        the page.
         """
         job = await self.parse(
             file,

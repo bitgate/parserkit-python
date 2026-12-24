@@ -256,10 +256,14 @@ def test_gives_a_documents_markdown_with_its_pages() -> None:
 
 
 def test_joins_the_markdown_of_several_documents() -> None:
-    mock = Mock(json_response(markdown_job(REPORT, LETTER)))
+    report = {**REPORT, "name": "report--final.pdf"}
+    mock = Mock(json_response(markdown_job(report, LETTER)))
     result = mock.client().markdown(file_url="https://example.com/mail.eml")
     assert mock.calls[0].json() == {"file_url": "https://example.com/mail.eml", "mode": "markdown"}
-    assert result["markdown"] == "# Report\n\nRevenue was $1,204.\n\nDear Ann,"
+    assert result["markdown"] == (
+        "<!-- file: report- -final.pdf -->\n\n# Report\n\nRevenue was $1,204.\n\n"
+        "<!-- file: letter.docx -->\n\nDear Ann,"
+    )
     assert result["pages"] == [*REPORT["data"]["pages"], *LETTER["data"]["pages"]]
     assert result["documents"][1] == {
         "index": 1,

@@ -24,9 +24,10 @@ _NOT_EMBEDDED = [*_NOT_FOR_LLM, "page"]
 
 
 class ParserkitReader(BasePydanticReader):
-    """Reads documents as Markdown: one Document per page, or one per file with split_by_page=False.
+    """Reads documents as Markdown, on its own or as a file_extractor of SimpleDirectoryReader.
 
-    Works on its own and as a file_extractor of SimpleDirectoryReader. A ZIP or an email can hold several files.
+    Gives one Document per page, blank pages left out. split_by_page=False gives one per file, where a table that runs
+    over a page end is whole. A ZIP or an email can hold several files.
     Charts and photos get a short written description; describe_figures=False keeps only the text printed on the page.
     Reads PARSERKIT_API_KEY when api_key is not passed.
     """
