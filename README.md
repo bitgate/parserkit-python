@@ -28,6 +28,81 @@ print(job["verification_status"], job["data"]["grand_total"])
 
 `parse` waits until the job is done. A failed job raises `JobFailedError` (see [Errors](#errors-and-retries)).
 
+## Markdown
+
+`client.markdown` turns any document into clean Markdown, ready for an LLM or a RAG index. Every number is checked against the page.
+
+```python
+result = client.markdown("annual-report.pdf")
+
+print(result["markdown"])
+for page in result["pages"]:
+    print(page["page"], len(page["markdown"]), page["unconfirmed_numbers"])
+```
+
+Each page has:
+
+| Field | Meaning |
+| --- | --- |
+| `page` | The page number, from 1. A workbook has one page per sheet; Word files, HTML and email text have one page in total. |
+| `markdown` | The page's Markdown. |
+| `header`, `footer` | The page's running header and footer, like a letterhead or a page number, or `None`. They are not part of `markdown`. |
+| `unconfirmed_numbers` | The numbers we couldn't find in the page's own text. |
+
+It takes the same sources as `parse`, a URL for example:
+
+```python
+result = client.markdown(file_url="https://example.com/annual-report.pdf")
+```
+
+A ZIP or an email with attachments gives several documents. `markdown` joins them and `documents` has each one:
+
+```python
+from pathlib import Path
+
+for document in client.markdown("october.zip")["documents"]:
+    Path(f"{document['index']}.md").write_text(document["markdown"], encoding="utf-8")
+```
+
+`result["job"]` is the finished job, with its `output.md`, cost and warnings. To start a job and come back later, call `parse` with `mode="markdown"` and `wait=False` or a `webhook_url`.
+
+### LangChain
+
+```sh
+pip install "parserkit[langchain]"
+```
+
+```python
+from parserkit.langchain import ParserkitLoader
+
+for document in ParserkitLoader("annual-report.pdf").lazy_load():
+    print(document.metadata["page"], document.page_content)
+```
+
+You get one `Document` per page, or one per file with `mode="single"`. The loader takes the same sources as `parse`, and `alazy_load` runs on the async client.
+
+The metadata has `source`, `file_name`, `page`, `pages`, `verification_status`, `unconfirmed_numbers` (one string, like `1,204; 88`) and, when the page has them, `header` and `footer`.
+
+### LlamaIndex
+
+```sh
+pip install "parserkit[llama-index]"
+```
+
+```python
+from llama_index.core import SimpleDirectoryReader
+from parserkit.llama_index import ParserkitReader
+
+reader = ParserkitReader()
+documents = reader.load_data("annual-report.pdf")
+
+# Or a whole folder. Without raise_on_error, LlamaIndex skips the files that fail
+extractor = {".pdf": reader, ".docx": reader, ".xlsx": reader}
+documents = SimpleDirectoryReader("reports", file_extractor=extractor, raise_on_error=True).load_data()
+```
+
+You get one `Document` per page, or one per file with `split_by_page=False`, with the metadata above. The LLM sees the file and page with each text; the rest stays in the metadata.
+
 ## Verification
 
 Every job has a `verification_status`:

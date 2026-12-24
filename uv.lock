@@ -3534,7 +3534,7 @@ dev = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.24,<1" },
     { name = "langchain-core", marker = "extra == 'langchain'", specifier = ">=0.3,<2" },
-    { name = "llama-index-core", marker = "extra == 'llama-index'", specifier = ">=0.12,<1" },
+    { name = "llama-index-core", marker = "extra == 'llama-index'", specifier = ">=0.12.25,<1" },
 ]
 provides-extras = ["langchain", "llama-index"]
 
