@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import importlib
 import json
 import sys
 from pathlib import Path
@@ -57,6 +58,14 @@ def main() -> None:
     signature = hmac.new(secret.encode(), f"{timestamp}.{body}".encode(), hashlib.sha256).hexdigest()
     event = parserkit.verify_webhook(body, f"t={timestamp},v1={signature}", secret, now=timestamp)
     assert event["type"] == "webhook.test"
+
+    for module, extra in (("langchain", "langchain"), ("llama_index", "llama-index")):
+        try:
+            importlib.import_module(f"parserkit.{module}")
+        except ImportError as error:
+            assert f'pip install "parserkit[{extra}]"' in str(error)
+        else:
+            raise AssertionError(f"expected parserkit.{module} to need its extra")
 
     try:
         parserkit.Parserkit()

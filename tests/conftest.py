@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Callable, Dict, List, Union
 
 import httpx
@@ -55,6 +56,14 @@ class Mock:
     def async_client(self, **options: Any) -> AsyncParserkit:
         http = httpx.AsyncClient(transport=httpx.MockTransport(self.ahandler))
         return AsyncParserkit(options.pop("api_key", API_KEY), http_client=http, **options)
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> Mock:
+        """Answers the clients that the loaders make themselves."""
+        transport, atransport = httpx.MockTransport(self.handler), httpx.MockTransport(self.ahandler)
+        monkeypatch.setattr(httpx, "Client", partial(httpx.Client, transport=transport))
+        monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=atransport))
+        monkeypatch.setenv("PARSERKIT_API_KEY", API_KEY)
+        return self
 
 
 class Clock:
@@ -141,3 +150,36 @@ def job(**overrides: Any) -> Any:
     }
     base.update(overrides)
     return base
+
+
+def markdown_page(page: int, markdown: str, **overrides: Any) -> Any:
+    return {"page": page, "markdown": markdown, "header": None, "footer": None, "unconfirmed_numbers": [], **overrides}
+
+
+def markdown_document(index: int, name: str, kind: str, *pages: Any) -> Any:
+    return {
+        "index": index,
+        "name": name,
+        "source": "file",
+        "kind": kind,
+        "pages": len(pages),
+        "data": {"markdown": "\n\n".join(page["markdown"] for page in pages), "pages": list(pages)},
+        "provenance": None,
+        "verification": job()["verification"],
+        "duplicate": None,
+    }
+
+
+def markdown_job(*documents: Any, **overrides: Any) -> Any:
+    data = documents[0]["data"] if len(documents) == 1 else None
+    return job(**{"mode": "markdown", "preset": None, "data": data, "documents": list(documents), **overrides})
+
+
+REPORT = markdown_document(
+    0,
+    "report.pdf",
+    "pdf",
+    markdown_page(1, "# Report"),
+    markdown_page(2, "Revenue was $1,204.", header="Acme", footer="Page 2 of 2", unconfirmed_numbers=["1,204", "7"]),
+)
+LETTER = markdown_document(1, "letter.docx", "docx", markdown_page(1, "Dear Ann,"))

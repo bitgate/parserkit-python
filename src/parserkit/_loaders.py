@@ -33,7 +33,7 @@ def texts_of(result: MarkdownResult, source: Optional[str], by_page: bool) -> It
             yield document["markdown"], {**metadata, "unconfirmed_numbers": _unconfirmed(pages)}
             continue
         for page in pages:
-            running = given(header=page["header"], footer=page["footer"])
+            running = given(header=page.get("header"), footer=page.get("footer"))
             yield (
                 page["markdown"],
                 {**metadata, "page": page["page"], "unconfirmed_numbers": _unconfirmed([page]), **running},

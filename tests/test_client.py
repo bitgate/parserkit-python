@@ -15,18 +15,34 @@ from typing import Any, Callable, Iterator, List, Optional, Tuple, cast, get_arg
 
 import httpx
 import pytest
-from conftest import API_KEY, Clock, Mock, api_error, job, json_response, output
+from conftest import (
+    API_KEY,
+    LETTER,
+    REPORT,
+    Clock,
+    Mock,
+    api_error,
+    job,
+    json_response,
+    markdown_document,
+    markdown_job,
+    output,
+)
 
 from parserkit import (
     MAX_JOB_RESPONSE_BYTES,
     MAX_PAGES,
     MAX_RESPONSE_BYTES,
     CheckKind,
+    EInvoice,
+    EInvoiceOptions,
     JobFailedError,
+    MarkdownData,
     NetworkError,
     Paginator,
     Parserkit,
     ParserkitError,
+    ReadFrom,
     WaitTimeoutError,
     _client,
     _flow,
@@ -194,6 +210,116 @@ def test_checks_the_mode() -> None:
         client.parse(b"x", mode="split", redact_categories=["ssn"])
     with pytest.raises(TypeError):
         client.parse(b"x", mode="redact", redact_categories="ssn")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        client.parse(b"x", mode="markdown", preset="invoice")
+
+
+def test_sends_e_invoice_with_an_invoice_only() -> None:
+    options: EInvoiceOptions = {
+        "format": "xrechnung",
+        "seller": {"name": "Acme GmbH", "vat_id": "DE123456789", "endpoint": {"scheme": "EM", "id": "ap@acme.de"}},
+    }
+    issue = {"rule": "BR-DE-15", "severity": "error", "field": "buyer_reference", "message": "it is missing"}
+    written: EInvoice = {"format": "xrechnung", "file": "xrechnung.xml", "valid": False, "issues": [cast(Any, issue)]}
+    source: ReadFrom = {"format": "cii", "profile": "EN 16931", "file": "factur-x.xml"}
+    document = {**markdown_document(0, "invoice.pdf", "pdf"), "e_invoice": written, "read_from": source}
+    mock = Mock(json_response(job(documents=[document])), json_response(job()))
+    client = mock.client()
+
+    parsed = client.parse(file_url="https://example.com/a.pdf", preset="invoice", e_invoice=options)["documents"][0]
+    assert mock.calls[0].json() == {"file_url": "https://example.com/a.pdf", "preset": "invoice", "e_invoice": options}
+    assert parsed["e_invoice"]["issues"][0]["rule"] == "BR-DE-15"
+    assert parsed["read_from"]["format"] == "cii"
+
+    client.parse(b"%PDF-1.7", preset="invoice", e_invoice={"format": "zugferd"})
+    assert b'name="e_invoice"\r\n\r\n{"format": "zugferd"}' in mock.calls[1].body
+
+    targets: List[Any] = [{"preset": "receipt"}, {"schema_id": "sch_1"}, {"mode": "markdown"}]
+    for target in targets:
+        with pytest.raises(TypeError, match="e_invoice goes with preset invoice"):
+            client.parse(b"x", e_invoice=options, **target)
+
+
+def test_gives_a_documents_markdown_with_its_pages() -> None:
+    answer = markdown_job(REPORT)
+    mock = Mock(json_response(answer))
+    result = mock.client().markdown(b"%PDF-1.7", file_name="report.pdf", password="s3cret", metadata={"order": "42"})
+    assert result["markdown"] == "# Report\n\nRevenue was $1,204."
+    assert result["pages"] == REPORT["data"]["pages"]
+    assert result["pages"][1]["footer"] == "Page 2 of 2"
+    assert result["job"] == answer
+
+    assert mock.calls[0].url == "https://api.parserkit.com/v1/parse?wait=60"
+    body = mock.calls[0].body
+    assert re.findall(rb'name="(\w+)"', body) == [b"mode", b"password", b"metadata", b"file_name", b"file"]
+    assert b'name="mode"\r\n\r\nmarkdown' in body
+
+
+def test_joins_the_markdown_of_several_documents() -> None:
+    mock = Mock(json_response(markdown_job(REPORT, LETTER)))
+    result = mock.client().markdown(file_url="https://example.com/mail.eml")
+    assert mock.calls[0].json() == {"file_url": "https://example.com/mail.eml", "mode": "markdown"}
+    assert result["markdown"] == "# Report\n\nRevenue was $1,204.\n\nDear Ann,"
+    assert result["pages"] == [*REPORT["data"]["pages"], *LETTER["data"]["pages"]]
+    assert result["documents"][1] == {
+        "index": 1,
+        "name": "letter.docx",
+        "kind": "docx",
+        "verification": LETTER["verification"],
+        **LETTER["data"],
+    }
+
+
+def test_waits_for_the_markdown(clock: Clock) -> None:
+    running = markdown_job(status="running")
+    mock = Mock(json_response(running, 202, {"retry-after": "2"}), json_response(markdown_job(LETTER)))
+    assert mock.client().markdown(upload_id="upl_1", wait_s=20)["markdown"] == "Dear Ann,"
+    assert [call.url for call in mock.calls] == [
+        "https://api.parserkit.com/v1/parse?wait=20",
+        "https://api.parserkit.com/v1/jobs/job_0123456789abcdef?wait=20",
+    ]
+    assert clock.sleeps[0] == 2
+
+
+def test_loads_markdown_too_big_to_come_inline() -> None:
+    omitted = markdown_job(
+        {**REPORT, "data": None, "verification": None},
+        data_omitted=True,
+        data_url="https://files.parserkit.com/d/x/data.json?exp=1&sig=s",
+        data_url_expires_at="2999-01-01T00:00:00.000Z",
+    )
+    mock = Mock(json_response(omitted), json_response({"documents": [REPORT], "warnings": []}))
+    result = mock.client().markdown(file_url="https://example.com/book.pdf")
+    assert result["markdown"] == REPORT["data"]["markdown"]
+    assert mock.calls[1].url == omitted["data_url"]
+
+
+def test_raises_when_there_is_no_markdown_to_give() -> None:
+    failed = markdown_job(status="failed", error={"code": "PASSWORD_REQUIRED", "message": "locked"})
+    mock = Mock(json_response({"error": failed["error"], "job": failed}, 422))
+    with pytest.raises(JobFailedError) as failure:
+        mock.client().markdown(b"%PDF")
+    assert failure.value.code == "PASSWORD_REQUIRED"
+
+    slow = Mock(*[json_response(markdown_job(status="running")) for _ in range(10)])
+    with pytest.raises(WaitTimeoutError):
+        slow.client().markdown(file_url="https://example.com/a.pdf", wait_timeout=5)
+
+
+@pytest.mark.parametrize("data", [None, {"pages": []}, {"markdown": "# Report"}])
+def test_refuses_a_document_without_its_markdown(data: Any) -> None:
+    mock = Mock(json_response(markdown_job({**REPORT, "data": data})))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().markdown(file_url="https://example.com/a.pdf")
+    assert info.value.code == "INVALID_RESPONSE"
+    assert info.value.message == "document 0 of job job_0123456789abcdef came without its Markdown"
+
+
+def test_parses_to_markdown_without_a_target() -> None:
+    mock = Mock(json_response(markdown_job(LETTER)))
+    parsed = mock.client().parse(file_url="https://example.com/letter.docx", mode="markdown")
+    assert cast(MarkdownData, parsed["data"])["pages"][0]["markdown"] == "Dear Ann,"
+    assert mock.calls[0].json() == {"file_url": "https://example.com/letter.docx", "mode": "markdown"}
 
 
 def test_reuses_one_idempotency_key_across_retries(clock: Clock) -> None:
