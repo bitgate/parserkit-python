@@ -7,9 +7,9 @@ from ._presets import Preset
 
 JobStatus = Literal["queued", "running", "succeeded", "failed"]
 JobSource = Literal["api", "inbox", "sample", "workbench", "mcp", "tool"]
-JobMode = Literal["parse", "schema_from_sample", "split", "redact"]
-ParseMode = Literal["parse", "split", "redact"]
-FileKind = Literal["pdf", "image", "tiff", "heic", "docx", "xlsx", "csv", "html", "text", "eml", "msg", "zip"]
+JobMode = Literal["parse", "schema_from_sample", "split", "redact", "markdown"]
+ParseMode = Literal["parse", "split", "redact", "markdown"]
+FileKind = Literal["pdf", "image", "tiff", "heic", "docx", "xlsx", "csv", "html", "text", "eml", "msg", "zip", "xml"]
 DocumentOrigin = Literal["file", "attachment", "body", "zip_entry"]
 VerificationStatus = Literal["verified", "partial", "unverified", "discrepancy"]
 OutputName = Union[
@@ -17,9 +17,16 @@ OutputName = Union[
         "output.json",
         "output.xlsx",
         "output.csv",
+        "output.md",
         "quickbooks.csv",
+        "quickbooks.qbo",
         "xero.csv",
         "searchable.pdf",
+        "xrechnung.xml",
+        "zugferd.pdf",
+        "factur-x.pdf",
+        "peppol.xml",
+        "e-invoices.zip",
         "redacted.pdf",
         "redactions.csv",
         "index.xlsx",
@@ -27,7 +34,8 @@ OutputName = Union[
     ],
     str,
 ]
-"""A split also names one PDF per document (01-invoice-2024-05-01-acme-corp.pdf) and preview-01.jpg and on."""
+"""A split also names one PDF per document (01-invoice-2024-05-01-acme-corp.pdf) and preview-01.jpg and on; e_invoice
+names one file per invoice when there are several."""
 RedactCategory = Literal[
     "ssn",
     "tax_id",
@@ -217,7 +225,61 @@ class DocumentDuplicate(TypedDict):
     match_type: Literal["semantic"]
 
 
-class JobDocument(TypedDict):
+EInvoiceFormat = Literal["xrechnung", "zugferd", "facturx", "peppol"]
+
+
+class EInvoiceEndpoint(TypedDict, total=False):
+    scheme: str
+    id: str
+
+
+class EInvoiceParty(TypedDict, total=False):
+    name: str
+    street: str
+    postcode: str
+    city: str
+    country: str
+    vat_id: str
+    tax_id: str
+    email: str
+    phone: str
+    contact_name: str
+    registration_id: str
+    endpoint: EInvoiceEndpoint
+
+
+class _EInvoiceOptions(TypedDict):
+    format: EInvoiceFormat
+
+
+class EInvoiceOptions(_EInvoiceOptions, total=False):
+    buyer_reference: str
+    seller: EInvoiceParty
+    buyer: EInvoiceParty
+
+
+class EInvoiceIssue(TypedDict):
+    rule: str
+    severity: Literal["error", "warning"]
+    field: Optional[str]
+    message: str
+
+
+class EInvoice(TypedDict):
+    format: EInvoiceFormat
+    #: Its file in the job's outputs.
+    file: Optional[str]
+    valid: bool
+    issues: List[EInvoiceIssue]
+
+
+class ReadFrom(TypedDict):
+    format: Literal["ubl", "cii"]
+    profile: Optional[str]
+    file: Optional[str]
+
+
+class _JobDocument(TypedDict):
     index: int
     name: str
     source: DocumentOrigin
@@ -231,6 +293,13 @@ class JobDocument(TypedDict):
     provenance: Optional[Dict[str, FieldProvenance]]
     verification: Optional[Verification]
     duplicate: Optional[DocumentDuplicate]
+
+
+class JobDocument(_JobDocument, total=False):
+    #: Set when the job asked for an e_invoice.
+    e_invoice: EInvoice
+    #: Set when an invoice was read from an e-invoice's own XML.
+    read_from: ReadFrom
 
 
 class _Job(JobSummary):
@@ -370,6 +439,37 @@ class RedactData(TypedDict):
     redactions: int
     categories: Dict[RedactCategory, int]
     pages: List[RedactedPage]
+
+
+class MarkdownPage(TypedDict):
+    page: int
+    markdown: str
+    #: The page's running header and footer, like a letterhead or a page number. They are not part of markdown.
+    header: Optional[str]
+    footer: Optional[str]
+    #: Numbers in this page's Markdown that the page's own text doesn't have.
+    unconfirmed_numbers: List[str]
+
+
+class MarkdownData(TypedDict):
+    """A markdown job's data."""
+
+    markdown: str
+    #: A workbook has one per sheet; Word, HTML and email text have one in total.
+    pages: List[MarkdownPage]
+
+
+class MarkdownDocument(MarkdownData):
+    index: int
+    name: str
+    kind: FileKind
+    verification: Optional[Verification]
+
+
+class MarkdownResult(MarkdownData):
+    #: The documents of the file, each with its own Markdown; markdown and pages above hold them all in order.
+    documents: List[MarkdownDocument]
+    job: Job
 
 
 class Deleted(TypedDict):

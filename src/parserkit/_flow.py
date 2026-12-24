@@ -49,7 +49,17 @@ from ._errors import (
     parse_retry_after,
     request_id_of,
 )
-from ._types import FileInput, Job, JobOutput, JobSummary, Upload, UploadedFile
+from ._types import (
+    FileInput,
+    Job,
+    JobDocument,
+    JobOutput,
+    JobSummary,
+    MarkdownDocument,
+    MarkdownResult,
+    Upload,
+    UploadedFile,
+)
 
 T = TypeVar("T")
 
@@ -1052,6 +1062,36 @@ def with_data(job: Job, raw: Union[bytes, bytearray], request_id: Optional[str])
         "data_url_expires_at": None,
     }
     return cast(Job, loaded_job)
+
+
+def _markdown_document(job: Job, document: JobDocument) -> MarkdownDocument:
+    data = document.get("data")
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("markdown"), str)
+        or not isinstance(data.get("pages"), list)
+    ):
+        why = f"document {document['index']} of job {job['id']} came without its Markdown"
+        raise ParserkitError("INVALID_RESPONSE", why)
+    return {
+        "index": document["index"],
+        "name": document["name"],
+        "kind": document["kind"],
+        "verification": document["verification"],
+        "markdown": data["markdown"],
+        "pages": data["pages"],
+    }
+
+
+def markdown_of(job: Job) -> MarkdownResult:
+    _document_indexes(job)
+    documents = [_markdown_document(job, document) for document in job["documents"]]
+    return {
+        "markdown": "\n\n".join(document["markdown"] for document in documents),
+        "pages": [page for document in documents for page in document["pages"]],
+        "documents": documents,
+        "job": job,
+    }
 
 
 def open_output_flow(

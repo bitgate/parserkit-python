@@ -21,6 +21,7 @@ from ._pagination import AsyncPaginator, Paginator
 from ._presets import Preset
 from ._types import (
     Deleted,
+    EInvoiceOptions,
     FieldRule,
     FileInput,
     GlAccount,
@@ -32,6 +33,7 @@ from ._types import (
     JobStatus,
     JobSummary,
     JsonSchema,
+    MarkdownResult,
     OutputName,
     ParseMode,
     RedactCategory,
@@ -259,10 +261,11 @@ def _parse_fields(
     schema: Optional[JsonSchema],
     field_rules: Optional[List[FieldRule]],
     redact_categories: Optional[Sequence[RedactCategory]],
+    e_invoice: Optional[EInvoiceOptions],
     **settings: Any,
 ) -> Dict[str, Any]:
     targets = sum(value is not None for value in (preset, schema_id, schema))
-    if mode in ("split", "redact"):
+    if mode in ("split", "redact", "markdown"):
         if targets != 0:
             raise TypeError(f"a {mode} job takes no preset, schema_id or schema")
     elif targets != 1:
@@ -273,6 +276,8 @@ def _parse_fields(
         raise TypeError("redact_categories go with mode redact")
     if isinstance(redact_categories, str):
         raise TypeError("redact_categories takes a list of categories")
+    if e_invoice is not None and preset != "invoice":
+        raise TypeError("e_invoice goes with preset invoice")
     categories = None if redact_categories is None else list(redact_categories)
     return _flow.given(
         mode=mode,
@@ -281,6 +286,7 @@ def _parse_fields(
         schema=schema,
         field_rules=field_rules,
         redact_categories=categories,
+        e_invoice=e_invoice,
         **settings,
     )
 
@@ -905,6 +911,7 @@ class Parserkit:
         schema: Optional[JsonSchema] = None,
         field_rules: Optional[List[FieldRule]] = None,
         redact_categories: Optional[Sequence[RedactCategory]] = None,
+        e_invoice: Optional[EInvoiceOptions] = None,
         password: Optional[str] = None,
         vault: Optional[bool] = None,
         gl_accounts: Optional[List[GlAccount]] = None,
@@ -922,10 +929,10 @@ class Parserkit:
         """Parses one document: a file (path, bytes or binary file object), a file_url or an upload_id.
 
         mode="split" cuts a pile of scans into one PDF per document and mode="redact" blacks out personal data
-        (redact_categories, default all); neither takes a preset or schema. Files over 25 MB go through an upload
-        link first. With wait (the default) it returns the finished job and
-        raises JobFailedError when the job fails; with wait=False it returns the job as it stands, sends ?wait=0
-        and ignores wait_s.
+        (redact_categories, default all); mode="markdown" gives back Markdown (see markdown()). None of them takes a
+        preset or schema. With preset="invoice", e_invoice also writes each invoice as an e-invoice. Files over 25 MB
+        go through an upload link first. With wait (the default) it returns the finished job and raises JobFailedError
+        when the job fails; with wait=False it returns the job as it stands, sends ?wait=0 and ignores wait_s.
         """
         fields = _parse_fields(
             mode,
@@ -934,6 +941,7 @@ class Parserkit:
             schema,
             field_rules,
             redact_categories,
+            e_invoice,
             password=password,
             vault=vault,
             gl_accounts=gl_accounts,
@@ -957,6 +965,50 @@ class Parserkit:
             options,
         )
         return self._driver.run(_flow.parse_flow(self._config, request))
+
+    def markdown(
+        self,
+        file: Optional[FileInput] = None,
+        *,
+        file_url: Optional[str] = None,
+        upload_id: Optional[str] = None,
+        file_name: Optional[str] = None,
+        content_type: Optional[str] = None,
+        password: Optional[str] = None,
+        vault: Optional[bool] = None,
+        retain_source: Optional[bool] = None,
+        webhook_url: Optional[str] = None,
+        metadata: Optional[Dict[str, str]] = None,
+        wait_s: Optional[float] = None,
+        wait_timeout: float = DEFAULT_WAIT_TIMEOUT_S,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        max_retries: Optional[int] = None,
+    ) -> MarkdownResult:
+        """Turns a document into Markdown: a file (path, bytes or binary file object), a file_url or an upload_id.
+
+        Waits for the result like parse and raises JobFailedError when the job fails. A ZIP or an email can hold
+        several documents: markdown and pages have them all in order, documents has each one on its own.
+        """
+        job = self.parse(
+            file,
+            file_url=file_url,
+            upload_id=upload_id,
+            file_name=file_name,
+            content_type=content_type,
+            mode="markdown",
+            password=password,
+            vault=vault,
+            retain_source=retain_source,
+            webhook_url=webhook_url,
+            metadata=metadata,
+            wait_s=wait_s,
+            wait_timeout=wait_timeout,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return _flow.markdown_of(self.jobs.load_data(job, timeout=timeout, max_retries=max_retries))
 
     def close(self) -> None:
         """Closes the HTTP client, unless you passed your own."""
@@ -1479,6 +1531,7 @@ class AsyncParserkit:
         schema: Optional[JsonSchema] = None,
         field_rules: Optional[List[FieldRule]] = None,
         redact_categories: Optional[Sequence[RedactCategory]] = None,
+        e_invoice: Optional[EInvoiceOptions] = None,
         password: Optional[str] = None,
         vault: Optional[bool] = None,
         gl_accounts: Optional[List[GlAccount]] = None,
@@ -1496,10 +1549,10 @@ class AsyncParserkit:
         """Parses one document: a file (path, bytes or binary file object), a file_url or an upload_id.
 
         mode="split" cuts a pile of scans into one PDF per document and mode="redact" blacks out personal data
-        (redact_categories, default all); neither takes a preset or schema. Files over 25 MB go through an upload
-        link first. With wait (the default) it returns the finished job and
-        raises JobFailedError when the job fails; with wait=False it returns the job as it stands, sends ?wait=0
-        and ignores wait_s.
+        (redact_categories, default all); mode="markdown" gives back Markdown (see markdown()). None of them takes a
+        preset or schema. With preset="invoice", e_invoice also writes each invoice as an e-invoice. Files over 25 MB
+        go through an upload link first. With wait (the default) it returns the finished job and raises JobFailedError
+        when the job fails; with wait=False it returns the job as it stands, sends ?wait=0 and ignores wait_s.
         """
         fields = _parse_fields(
             mode,
@@ -1508,6 +1561,7 @@ class AsyncParserkit:
             schema,
             field_rules,
             redact_categories,
+            e_invoice,
             password=password,
             vault=vault,
             gl_accounts=gl_accounts,
@@ -1531,6 +1585,50 @@ class AsyncParserkit:
             options,
         )
         return await self._driver.run(_flow.parse_flow(self._config, request))
+
+    async def markdown(
+        self,
+        file: Optional[FileInput] = None,
+        *,
+        file_url: Optional[str] = None,
+        upload_id: Optional[str] = None,
+        file_name: Optional[str] = None,
+        content_type: Optional[str] = None,
+        password: Optional[str] = None,
+        vault: Optional[bool] = None,
+        retain_source: Optional[bool] = None,
+        webhook_url: Optional[str] = None,
+        metadata: Optional[Dict[str, str]] = None,
+        wait_s: Optional[float] = None,
+        wait_timeout: float = DEFAULT_WAIT_TIMEOUT_S,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        max_retries: Optional[int] = None,
+    ) -> MarkdownResult:
+        """Turns a document into Markdown: a file (path, bytes or binary file object), a file_url or an upload_id.
+
+        Waits for the result like parse and raises JobFailedError when the job fails. A ZIP or an email can hold
+        several documents: markdown and pages have them all in order, documents has each one on its own.
+        """
+        job = await self.parse(
+            file,
+            file_url=file_url,
+            upload_id=upload_id,
+            file_name=file_name,
+            content_type=content_type,
+            mode="markdown",
+            password=password,
+            vault=vault,
+            retain_source=retain_source,
+            webhook_url=webhook_url,
+            metadata=metadata,
+            wait_s=wait_s,
+            wait_timeout=wait_timeout,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return _flow.markdown_of(await self.jobs.load_data(job, timeout=timeout, max_retries=max_retries))
 
     async def aclose(self) -> None:
         """Closes the HTTP client, unless you passed your own."""
