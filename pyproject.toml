@@ -44,7 +44,11 @@ dependencies = ["httpx>=0.24,<1"]
 
 [project.optional-dependencies]
 langchain = ["langchain-core>=0.3,<2"]
-llama-index = ["llama-index-core>=0.12.25,<1"]
+llama-index = [
+  "llama-index-core>=0.12.25,<1; python_version >= '3.10'",
+  # Later versions need banks, which fails to import on Python 3.9
+  "llama-index-core==0.12.25; python_version < '3.10'",
+]
 
 [project.urls]
 Homepage = "https://parserkit.com"
