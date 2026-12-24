@@ -11,7 +11,20 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.9"
 authors = [{ name = "Bitgate" }]
-keywords = ["parserkit", "document parsing", "pdf", "ocr", "invoice", "receipt", "bank statement", "data extraction"]
+keywords = [
+  "parserkit",
+  "document parsing",
+  "pdf",
+  "pdf to markdown",
+  "rag",
+  "langchain",
+  "llama-index",
+  "ocr",
+  "invoice",
+  "receipt",
+  "bank statement",
+  "data extraction",
+]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
@@ -29,6 +42,10 @@ classifiers = [
 ]
 dependencies = ["httpx>=0.24,<1"]
 
+[project.optional-dependencies]
+langchain = ["langchain-core>=0.3,<2"]
+llama-index = ["llama-index-core>=0.12,<1"]
+
 [project.urls]
 Homepage = "https://parserkit.com"
 Documentation = "https://parserkit.com/docs"
@@ -37,6 +54,7 @@ Issues = "https://github.com/bitgate/parserkit-python/issues"
 
 [dependency-groups]
 dev = [
+  "parserkit[langchain,llama-index]",
   "pytest>=8.4",
   "ruff>=0.17",
   "mypy>=2.4; python_version >= '3.10'",
