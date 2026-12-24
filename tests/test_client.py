@@ -221,7 +221,12 @@ def test_sends_e_invoice_with_an_invoice_only() -> None:
     }
     issue = {"rule": "BR-DE-15", "severity": "error", "field": "buyer_reference", "message": "it is missing"}
     written: EInvoice = {"format": "xrechnung", "file": "xrechnung.xml", "valid": False, "issues": [cast(Any, issue)]}
-    source: ReadFrom = {"format": "cii", "profile": "EN 16931", "file": "factur-x.xml"}
+    source: ReadFrom = {
+        "format": "cii",
+        "profile": "EN 16931",
+        "file": "factur-x.xml",
+        "credit_note": False,
+    }
     document = {**markdown_document(0, "invoice.pdf", "pdf"), "e_invoice": written, "read_from": source}
     mock = Mock(json_response(job(documents=[document])), json_response(job()))
     client = mock.client()

@@ -281,6 +281,8 @@ class ReadFrom(TypedDict):
     profile: Optional[str]
     #: The XML's file name inside the PDF; None when the document is the XML itself.
     file: Optional[str]
+    #: True when the XML is a credit note, whose amounts are mostly positive.
+    credit_note: bool
 
 
 class _JobDocument(TypedDict):
