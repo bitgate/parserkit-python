@@ -228,7 +228,8 @@ class DocumentDuplicate(TypedDict):
 EInvoiceFormat = Literal["xrechnung", "zugferd", "facturx", "peppol"]
 
 
-class EInvoiceEndpoint(TypedDict, total=False):
+class EInvoiceEndpoint(TypedDict):
+    #: A code of the EAS list, like 9930 for a German VAT ID.
     scheme: str
     id: str
 
@@ -259,15 +260,17 @@ class EInvoiceOptions(_EInvoiceOptions, total=False):
 
 
 class EInvoiceIssue(TypedDict):
+    #: The official rule's id.
     rule: str
     severity: Literal["error", "warning"]
+    #: The request field that fixes it, like e_invoice.buyer.email.
     field: Optional[str]
     message: str
 
 
 class EInvoice(TypedDict):
     format: EInvoiceFormat
-    #: Its file in the job's outputs.
+    #: Its file in the job's outputs; None until the invoice passes the rules of its format.
     file: Optional[str]
     valid: bool
     issues: List[EInvoiceIssue]
@@ -276,6 +279,7 @@ class EInvoice(TypedDict):
 class ReadFrom(TypedDict):
     format: Literal["ubl", "cii"]
     profile: Optional[str]
+    #: The XML's file name inside the PDF; None when the document is the XML itself.
     file: Optional[str]
 
 
