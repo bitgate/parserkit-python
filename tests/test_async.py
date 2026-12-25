@@ -95,6 +95,15 @@ def test_sends_e_invoice() -> None:
     assert mock.calls[0].json()["e_invoice"] == {"format": "peppol"}
 
 
+def test_sends_the_options_of_a_preset() -> None:
+    mock = Mock(json_response(job()), json_response(job()))
+    client = mock.async_client()
+    run(client.parse(file_url="https://example.com/a.zip", preset="purchase_match", tolerance={"quantity": 1}))
+    run(client.parse(file_url="https://example.com/a.pdf", preset="auto", rename_pattern="{date}"))
+    assert mock.calls[0].json()["tolerance"] == {"quantity": 1}
+    assert mock.calls[1].json()["rename_pattern"] == "{date}"
+
+
 def test_waits_on_a_job_until_the_timeout() -> None:
     running = job(status="running", data=None, verification=None, outputs=[])
     mock = Mock(*[json_response(running) for _ in range(5)])

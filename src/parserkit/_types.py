@@ -5,6 +5,8 @@ from typing import IO, Any, Dict, List, Literal, Optional, TypedDict, Union
 
 from ._presets import Preset
 
+JobPreset = Union[Preset, Literal["auto"]]
+"""What a job reads its documents as: one preset, or "auto", which recognizes each document and reads it as its own."""
 JobStatus = Literal["queued", "running", "succeeded", "failed"]
 JobSource = Literal["api", "inbox", "sample", "workbench", "mcp", "tool", "upload_link"]
 PdfMode = Literal["remediate", "accessibility_check", "pdfa", "pdfa_check", "edit_check"]
@@ -12,7 +14,9 @@ PdfMode = Literal["remediate", "accessibility_check", "pdfa", "pdfa_check", "edi
 signs that a PDF was edited. The two checks are free."""
 JobMode = Union[Literal["parse", "schema_from_sample", "split", "redact", "markdown"], PdfMode]
 ParseMode = Union[Literal["parse", "split", "redact", "markdown"], PdfMode]
-FileKind = Literal["pdf", "image", "tiff", "heic", "docx", "xlsx", "csv", "html", "text", "eml", "msg", "zip", "xml"]
+FileKind = Literal[
+    "pdf", "image", "tiff", "heic", "docx", "xlsx", "csv", "html", "text", "xml", "bank_file", "eml", "msg", "zip"
+]
 DocumentOrigin = Literal["file", "attachment", "body", "zip_entry"]
 VerificationStatus = Literal["verified", "partial", "unverified", "discrepancy"]
 OutputName = Union[
@@ -21,10 +25,67 @@ OutputName = Union[
         "output.xlsx",
         "output.csv",
         "output.md",
+        "searchable.pdf",
+        "renamed.zip",
+        "rename-list.csv",
         "quickbooks.csv",
         "quickbooks.qbo",
+        "quickbooks-desktop.iif",
         "xero.csv",
-        "searchable.pdf",
+        "statement.ofx",
+        "quicken.qfx",
+        "quicken.qif",
+        "mt940.sta",
+        "camt053.xml",
+        "statement.cod",
+        "norma43.n43",
+        "cfonb120.txt",
+        "datev-bank.csv",
+        "kashflow.csv",
+        "zoho-bills.csv",
+        "sage50.csv",
+        "myob-purchases.txt",
+        "EXTF_Buchungsstapel.csv",
+        "FRE.xlsx",
+        "IVS.xlsx",
+        "sepa-payments.xml",
+        "trades.txf",
+        "cash-flow.csv",
+        "cash-flow.json",
+        "profit-and-loss.csv",
+        "profit-and-loss.json",
+        "expense-report.pdf",
+        "expense-report.json",
+        "match.json",
+        "deliveries.csv",
+        "deeds.csv",
+        "traverse.txt",
+        "cape-declaration.csv",
+        "ieepa-duties.csv",
+        "usage.csv",
+        "netsuite.csv",
+        "adp-run.csv",
+        "iris-1099-nec.csv",
+        "form-8949.csv",
+        "drake-8949.csv",
+        "ezlynx-vehicles.csv",
+        "ezlynx-locations.csv",
+        "hawksoft-vehicles.csv",
+        "watchmycover.csv",
+        "loadai-loads.csv",
+        "ifta-fuel.csv",
+        "geotab-fuel.csv",
+        "customs-lines.csv",
+        "extensiv-receipt.txt",
+        "textura-sov.csv",
+        "shopify.csv",
+        "woocommerce.csv",
+        "square.csv",
+        "chemical-inventory.csv",
+        "cers-inventory.csv",
+        "resume.docx",
+        "resume-anonymous.docx",
+        "resumes.zip",
         "xrechnung.xml",
         "zugferd.pdf",
         "factur-x.pdf",
@@ -34,11 +95,18 @@ OutputName = Union[
         "redactions.csv",
         "index.xlsx",
         "documents.zip",
+        "remediated.pdf",
+        "accessibility-report.json",
+        "pdfa.pdf",
+        "pdfa-report.json",
+        "edit-report.pdf",
+        "edit-report.json",
     ],
     str,
 ]
-"""A split also names one PDF per document (01-invoice-2024-05-01-acme-corp.pdf) and preview-01.jpg and on; e_invoice
-names one file per invoice when there are several."""
+"""A parse writes output.json, output.xlsx and output.csv; the other files depend on the preset, the country and the
+options. A split also names one PDF per document (01-invoice-2024-05-01-acme-corp.pdf) and preview-01.jpg and on, and
+e_invoice one file per invoice when there are several."""
 RedactCategory = Literal[
     "ssn",
     "tax_id",
@@ -84,6 +152,11 @@ CheckKind = Literal[
     "swiss_qr_reference",
     "eu_vat",
     "us_ein",
+    "cas_number",
+    "vin",
+    "gtin",
+    "cusip",
+    "mrz",
     "barcode",
     "schema",
     "sign",
@@ -110,9 +183,14 @@ class JobFile(TypedDict):
     kind: Optional[FileKind]
 
 
-class JobDuplicate(TypedDict):
+class _JobDuplicate(TypedDict):
     job_id: str
     match_type: Literal["exact", "semantic"]
+
+
+class JobDuplicate(_JobDuplicate, total=False):
+    #: True for an exact duplicate whose earlier result was outdated, parsed again at no cost.
+    reparsed: bool
 
 
 class JobError(TypedDict):
@@ -125,7 +203,7 @@ class JobSummary(TypedDict):
     status: JobStatus
     source: JobSource
     mode: JobMode
-    preset: Optional[Preset]
+    preset: Optional[JobPreset]
     schema_id: Optional[str]
     inbox_id: Optional[str]
     file: JobFile
@@ -146,7 +224,7 @@ class JobSummary(TypedDict):
     finished_at: Optional[str]
 
 
-class FieldProvenance(TypedDict):
+class _FieldProvenance(TypedDict):
     page: Optional[int]
     #: [x0, y0, x1, y1], each 0..1 of the page width or height.
     bbox: Optional[List[float]]
@@ -157,6 +235,17 @@ class FieldProvenance(TypedDict):
     confidence: float
     #: The checks this value passed.
     checks: List[FieldCheck]
+
+
+class FieldProvenance(_FieldProvenance, total=False):
+    #: A field rule changed the value.
+    by_rule: Literal[True]
+    #: The page prints no year for this date, so it got the most likely one.
+    year_assumed: Literal[True]
+    #: The row prints no date and repeats the one at this path.
+    inherited_from: str
+    #: Something is printed here that could not be read, so the value is None.
+    unread: Literal[True]
 
 
 class VerificationCheck(TypedDict):
@@ -252,12 +341,27 @@ class EInvoiceParty(TypedDict, total=False):
     endpoint: EInvoiceEndpoint
 
 
+class EInvoiceMentions(TypedDict, total=False):
+    late_payment: str
+    collection_fee: str
+    early_payment: str
+
+
 class _EInvoiceOptions(TypedDict):
     format: EInvoiceFormat
 
 
 class EInvoiceOptions(_EInvoiceOptions, total=False):
+    #: The Leitweg-ID of a public buyer in Germany, or the buyer's own reference.
     buyer_reference: str
+    #: Why the invoice charges no VAT, when it doesn't say so itself.
+    vat_exemption: Literal[
+        "reverse_charge", "intra_community", "export", "small_business", "exempt", "not_subject", "zero_rated"
+    ]
+    #: Between two French companies: what the invoice is for, when it doesn't show it.
+    supply: Literal["goods", "services", "both"]
+    #: Between two French companies: the payment terms the law wants on an invoice, when it doesn't print them.
+    mentions: EInvoiceMentions
     seller: EInvoiceParty
     buyer: EInvoiceParty
 
@@ -277,6 +381,57 @@ class EInvoice(TypedDict):
     file: Optional[str]
     valid: bool
     issues: List[EInvoiceIssue]
+
+
+class _Payer(TypedDict):
+    #: The holder of the account, as the bank knows it.
+    name: str
+    iban: str
+
+
+class Payer(_Payer, total=False):
+    """The account the invoices are paid from."""
+
+    #: The day of each payment. Defaults to its due date; "today" suits banks that take one date a file.
+    pay_on: Literal["due_date", "today"]
+
+
+class _DatevOptions(TypedDict):
+    #: Beraternummer
+    consultant_number: int
+    #: Mandantennummer
+    client_number: int
+
+
+class DatevOptions(_DatevOptions, total=False):
+    """Whose books a DATEV booking batch is for."""
+
+    #: Defaults to SKR03.
+    chart: Literal["SKR03", "SKR04"]
+    #: Sachkontenlaenge, 4 to 8. Defaults to 4.
+    account_length: int
+    #: The month the financial year begins in. Defaults to 1.
+    fiscal_year_start: int
+
+
+class AnonymizeOptions(TypedDict, total=False):
+    """What resume-anonymous.docx leaves out besides who the candidate is."""
+
+    #: School names become School 1, School 2.
+    schools: bool
+    #: Employer names become Employer 1, Employer 2.
+    employers: bool
+    #: No dates of jobs, projects and certificates.
+    dates: bool
+
+
+class MatchTolerance(TypedDict, total=False):
+    """How far an invoice may be off its order before it counts as a finding."""
+
+    #: How many percent above the order's a price may be.
+    price_percent: float
+    #: How many units more than delivered or ordered an invoice may bill.
+    quantity: float
 
 
 class ReadFrom(TypedDict):
@@ -305,6 +460,16 @@ class _JobDocument(TypedDict):
 
 
 class JobDocument(_JobDocument, total=False):
+    #: What it was read as; None for a schema of your own.
+    preset: Optional[Preset]
+    #: With preset "auto": how sure the type is, 0..1, and the next likely one.
+    confidence: float
+    runner_up: Optional[Preset]
+    #: Its folder and name in renamed.zip.
+    new_name: Optional[str]
+    #: Its pages in the file, when the file holds several documents.
+    first_page: int
+    last_page: int
     #: Set when the job asked for an e_invoice.
     e_invoice: EInvoice
     #: Set when an invoice was read from an e-invoice's own XML.
@@ -691,7 +856,7 @@ class Inbox(TypedDict):
     address: str
     local_part: str
     forwarding_address: Optional[str]
-    preset: Optional[Preset]
+    preset: Optional[JobPreset]
     schema_id: Optional[str]
     webhook_url: Optional[str]
     allowed_senders: List[str]

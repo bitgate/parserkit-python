@@ -20,6 +20,8 @@ from ._flow import OMIT, Call, Config, Flow, Options, ParseRequest, Received, Sl
 from ._pagination import AsyncPaginator, Paginator
 from ._presets import Preset
 from ._types import (
+    AnonymizeOptions,
+    DatevOptions,
     Deleted,
     EInvoiceOptions,
     FieldRule,
@@ -29,13 +31,16 @@ from ._types import (
     InboxEvent,
     Job,
     JobOutput,
+    JobPreset,
     JobSource,
     JobStatus,
     JobSummary,
     JsonSchema,
     MarkdownResult,
+    MatchTolerance,
     OutputName,
     ParseMode,
+    Payer,
     RedactCategory,
     Schema,
     Upload,
@@ -256,12 +261,17 @@ def _parse_request(
 
 def _parse_fields(
     mode: Optional[ParseMode],
-    preset: Optional[Preset],
+    preset: Optional[JobPreset],
     schema_id: Optional[str],
     schema: Optional[JsonSchema],
     field_rules: Optional[List[FieldRule]],
     redact_categories: Optional[Sequence[RedactCategory]],
     e_invoice: Optional[EInvoiceOptions],
+    payer: Optional[Payer],
+    datev: Optional[DatevOptions],
+    anonymize: Optional[AnonymizeOptions],
+    tolerance: Optional[MatchTolerance],
+    rename_pattern: Optional[str],
     describe_figures: Optional[bool],
     **settings: Any,
 ) -> Dict[str, Any]:
@@ -277,8 +287,17 @@ def _parse_fields(
         raise TypeError("redact_categories go with mode redact")
     if isinstance(redact_categories, str):
         raise TypeError("redact_categories takes a list of categories")
-    if e_invoice is not None and preset != "invoice":
-        raise TypeError("e_invoice goes with preset invoice")
+    for name, option, presets in (
+        ("e_invoice", e_invoice, ("invoice",)),
+        ("payer", payer, ("invoice",)),
+        ("datev", datev, ("invoice", "receipt")),
+        ("anonymize", anonymize, ("resume",)),
+        ("tolerance", tolerance, ("purchase_match",)),
+    ):
+        if option is not None and preset not in presets:
+            raise TypeError(f"{name} goes with preset {' or '.join(presets)}")
+    if rename_pattern is not None and targets == 0:
+        raise TypeError("rename_pattern goes with a preset or schema")
     if describe_figures is not None and mode != "markdown":
         raise TypeError("describe_figures goes with mode markdown")
     categories = None if redact_categories is None else list(redact_categories)
@@ -290,6 +309,11 @@ def _parse_fields(
         field_rules=field_rules,
         redact_categories=categories,
         e_invoice=e_invoice,
+        payer=payer,
+        datev=datev,
+        anonymize=anonymize,
+        tolerance=tolerance,
+        rename_pattern=rename_pattern,
         describe_figures=describe_figures,
         **settings,
     )
@@ -647,7 +671,7 @@ class Inboxes:
         self,
         *,
         local_part: Optional[str] = None,
-        preset: Optional[Preset] = None,
+        preset: Optional[JobPreset] = None,
         schema_id: Optional[str] = None,
         webhook_url: Optional[str] = None,
         allowed_senders: Optional[List[str]] = None,
@@ -677,7 +701,7 @@ class Inboxes:
         self,
         inbox_id: str,
         *,
-        preset: Optional[Preset] = OMIT,
+        preset: Optional[JobPreset] = OMIT,
         schema_id: Optional[str] = OMIT,
         webhook_url: Optional[str] = OMIT,
         allowed_senders: List[str] = OMIT,
@@ -910,12 +934,17 @@ class Parserkit:
         file_name: Optional[str] = None,
         content_type: Optional[str] = None,
         mode: Optional[ParseMode] = None,
-        preset: Optional[Preset] = None,
+        preset: Optional[JobPreset] = None,
         schema_id: Optional[str] = None,
         schema: Optional[JsonSchema] = None,
         field_rules: Optional[List[FieldRule]] = None,
         redact_categories: Optional[Sequence[RedactCategory]] = None,
         e_invoice: Optional[EInvoiceOptions] = None,
+        payer: Optional[Payer] = None,
+        datev: Optional[DatevOptions] = None,
+        anonymize: Optional[AnonymizeOptions] = None,
+        tolerance: Optional[MatchTolerance] = None,
+        rename_pattern: Optional[str] = None,
         describe_figures: Optional[bool] = None,
         password: Optional[str] = None,
         vault: Optional[bool] = None,
@@ -936,7 +965,9 @@ class Parserkit:
         mode="split" cuts a pile of scans into one PDF per document and mode="redact" blacks out personal data
         (redact_categories, default all); mode="markdown" gives back Markdown (see markdown()). The PDF modes rework or
         check one PDF: pdfa, pdfa_check, remediate, accessibility_check and edit_check. None of them takes a preset or
-        schema. With preset="invoice", e_invoice also writes each invoice as an e-invoice. Files over 25 MB
+        schema. preset="auto" recognizes each document and reads it as its own type. With preset="invoice", e_invoice also
+        writes each invoice as an e-invoice, payer a SEPA file that pays them and datev a booking batch; anonymize goes
+        with resume and tolerance with purchase_match. rename_pattern names the files of renamed.zip. Files over 25 MB
         go through an upload link first. With wait (the default) it returns the finished job and raises JobFailedError
         when the job fails; with wait=False it returns the job as it stands, sends ?wait=0 and ignores wait_s.
         """
@@ -948,6 +979,11 @@ class Parserkit:
             field_rules,
             redact_categories,
             e_invoice,
+            payer,
+            datev,
+            anonymize,
+            tolerance,
+            rename_pattern,
             describe_figures,
             password=password,
             vault=vault,
@@ -1295,7 +1331,7 @@ class AsyncInboxes:
         self,
         *,
         local_part: Optional[str] = None,
-        preset: Optional[Preset] = None,
+        preset: Optional[JobPreset] = None,
         schema_id: Optional[str] = None,
         webhook_url: Optional[str] = None,
         allowed_senders: Optional[List[str]] = None,
@@ -1326,7 +1362,7 @@ class AsyncInboxes:
         self,
         inbox_id: str,
         *,
-        preset: Optional[Preset] = OMIT,
+        preset: Optional[JobPreset] = OMIT,
         schema_id: Optional[str] = OMIT,
         webhook_url: Optional[str] = OMIT,
         allowed_senders: List[str] = OMIT,
@@ -1537,12 +1573,17 @@ class AsyncParserkit:
         file_name: Optional[str] = None,
         content_type: Optional[str] = None,
         mode: Optional[ParseMode] = None,
-        preset: Optional[Preset] = None,
+        preset: Optional[JobPreset] = None,
         schema_id: Optional[str] = None,
         schema: Optional[JsonSchema] = None,
         field_rules: Optional[List[FieldRule]] = None,
         redact_categories: Optional[Sequence[RedactCategory]] = None,
         e_invoice: Optional[EInvoiceOptions] = None,
+        payer: Optional[Payer] = None,
+        datev: Optional[DatevOptions] = None,
+        anonymize: Optional[AnonymizeOptions] = None,
+        tolerance: Optional[MatchTolerance] = None,
+        rename_pattern: Optional[str] = None,
         describe_figures: Optional[bool] = None,
         password: Optional[str] = None,
         vault: Optional[bool] = None,
@@ -1563,7 +1604,9 @@ class AsyncParserkit:
         mode="split" cuts a pile of scans into one PDF per document and mode="redact" blacks out personal data
         (redact_categories, default all); mode="markdown" gives back Markdown (see markdown()). The PDF modes rework or
         check one PDF: pdfa, pdfa_check, remediate, accessibility_check and edit_check. None of them takes a preset or
-        schema. With preset="invoice", e_invoice also writes each invoice as an e-invoice. Files over 25 MB
+        schema. preset="auto" recognizes each document and reads it as its own type. With preset="invoice", e_invoice also
+        writes each invoice as an e-invoice, payer a SEPA file that pays them and datev a booking batch; anonymize goes
+        with resume and tolerance with purchase_match. rename_pattern names the files of renamed.zip. Files over 25 MB
         go through an upload link first. With wait (the default) it returns the finished job and raises JobFailedError
         when the job fails; with wait=False it returns the job as it stands, sends ?wait=0 and ignores wait_s.
         """
@@ -1575,6 +1618,11 @@ class AsyncParserkit:
             field_rules,
             redact_categories,
             e_invoice,
+            payer,
+            datev,
+            anonymize,
+            tolerance,
+            rename_pattern,
             describe_figures,
             password=password,
             vault=vault,

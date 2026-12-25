@@ -167,7 +167,58 @@ print(len(statement["transactions"]), "transactions,", job["verification_status"
 broken = [c for c in job["verification"]["checks"] if c["kind"] == "running_balance" and c["status"] == "fail"]
 ```
 
-Presets: `invoice`, `receipt`, `bank_statement`, `purchase_order`, `bill_of_lading`, `resume`, `generic_table`, `rent_roll`, `operating_statement` (T12), `tax_form` (W-2, 1099, K-1). Each one's data type is exported (`InvoiceData`, `ReceiptData`, `BankStatementData`, ...).
+### Presets
+
+| | |
+|---|---|
+| Bills and buying | `invoice`, `receipt`, `purchase_order`, `delivery_note`, `purchase_match`, `expense_report`, `utility_bill`, `telecom_bill`, `product_catalog`, `menu` |
+| Banking | `bank_statement`, `bank_statement_analysis`, `bank_statement_profit_loss`, `check`, `merchant_statement`, `remittance_advice`, `royalty_statement` |
+| Tax and payroll | `tax_form` (W-2, 1099, K-1), `w9`, `brokerage_1099`, `tax_return`, `pay_stub`, `timesheet` |
+| Property | `rent_roll`, `operating_statement` (T12), `lease`, `closing_statement`, `deed`, `pay_application` |
+| Insurance | `loss_run`, `insurance_policy`, `certificate_of_insurance`, `insurance_estimate` |
+| Freight and customs | `bill_of_lading`, `rate_confirmation`, `fuel_receipt`, `commercial_invoice`, `packing_list`, `customs_entry` |
+| Quality and safety | `safety_data_sheet`, `certificate_of_analysis`, `mill_test_report` |
+| People | `resume`, `identity_document`, `transcript` |
+| Anything else | `generic_table`, `other` |
+
+Each one's data type is exported (`InvoiceData`, `PayStubData`, `LeaseData`, ...). Their fields are listed in the [docs](https://parserkit.com/docs/document-types).
+
+### Any document
+
+`preset="auto"` recognizes every document in the file and reads each as its own preset, also when one scan holds several. `renamed.zip` has the original files, named and sorted into folders.
+
+```python
+job = client.parse("scans.pdf", preset="auto")
+
+for document in job["documents"]:
+    print(document["preset"], document["name"], document["new_name"])
+client.files.download_to(job, "sorted.zip", name="renamed.zip")
+```
+
+`rename_pattern` sets the names, like `"{date}_{from}_{number}"`. It works with every preset.
+
+### Check invoices against orders
+
+`preset="purchase_match"` takes orders, delivery notes and invoices together, in a ZIP or in one PDF, and lists what was billed too much, billed twice or never delivered.
+
+```python
+from parserkit import PurchaseMatchData
+
+job = client.parse("march.zip", preset="purchase_match", tolerance={"price_percent": 1})
+
+for document in job["documents"]:
+    for finding in cast(PurchaseMatchData, document["data"])["findings"]:
+        print(document["name"], finding["finding"], finding["overcharge"], finding["message"])
+```
+
+### Book and pay invoices
+
+An invoice job writes import files for the accounting programs that fit its country and currency. With `payer` it also writes `sepa-payments.xml`, which pays the euro invoices from your account, and with `datev` a DATEV booking batch.
+
+```python
+job = client.parse("bills.zip", preset="invoice", payer={"name": "Acme GmbH", "iban": "DE89370400440532013000"})
+client.files.download_to(job, "payments.xml", name="sepa-payments.xml")
+```
 
 ### Your own schema
 
@@ -279,7 +330,7 @@ The link is signed: an expired or rejected one is refreshed through `jobs.get` o
 
 ### Downloads
 
-Outputs (`output.json`, `output.xlsx`, `output.csv`, `quickbooks.csv`, `xero.csv`, and `searchable.pdf` when pages were scanned) come as signed links. Treat them like secrets.
+A parse writes `output.json`, `output.xlsx` and `output.csv`, plus `searchable.pdf` when pages were scanned. Statements, invoices and many other presets add files for the programs they go into, like `quickbooks.qbo`, `xero.csv` or `mt940.sta`: `job["outputs"]` lists what a job wrote, and the [docs](https://parserkit.com/docs/exports) list them all. They come as signed links. Treat them like secrets.
 
 ```python
 data = client.files.download(job, "output.xlsx")  # a bytearray

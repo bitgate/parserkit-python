@@ -26,7 +26,14 @@
     "experience[]": "ResumeExperience",
     "education[]": "ResumeEducation",
     "languages[]": "ResumeLanguage",
-    "certifications[]": "ResumeCertification"
+    "certifications[]": "ResumeCertification",
+    "other_details[]": "ResumeOtherDetail",
+    "projects[]": "ResumeProject",
+    "volunteering[]": "ResumeExperience",
+    "military_service[]": "ResumeExperience",
+    "skill_groups[]": "ResumeSkillGroup",
+    "awards[]": "ResumeAward",
+    "other_sections[]": "ResumeOtherSection"
   },
   "purchase_order": {
     "": "PurchaseOrderData",
@@ -64,5 +71,305 @@
     "recipient": "TaxParty",
     "boxes[]": "TaxBox",
     "capital_account": "CapitalAccount"
+  },
+  "utility_bill": {
+    "": "UtilityBillData",
+    "provider": "Contact",
+    "customer": "Contact",
+    "meters[]": "UtilityBillMeter",
+    "charges[]": "UtilityBillCharge",
+    "services[]": "UtilityBillService"
+  },
+  "telecom_bill": {
+    "": "TelecomBillData",
+    "carrier": "Contact",
+    "customer": "Contact",
+    "lines[]": "TelecomBillLine",
+    "line_totals": "TelecomBillLineTotals",
+    "usage[]": "TelecomBillUsage",
+    "charges[]": "TelecomBillCharge",
+    "summary": "TelecomBillSummary",
+    "departments[]": "TelecomBillDepartment"
+  },
+  "merchant_statement": {
+    "": "MerchantStatementData",
+    "processor": "Contact",
+    "merchant": "MerchantStatementMerchant",
+    "card_types[]": "MerchantStatementCardType",
+    "fees[]": "MerchantStatementFee",
+    "analysis": "MerchantStatementAnalysis"
+  },
+  "royalty_statement": {
+    "": "RoyaltyStatementData",
+    "payer": "RoyaltyStatementPayer",
+    "payee": "RoyaltyStatementPayee",
+    "adjustments[]": "RoyaltyStatementAdjustment",
+    "line_items[]": "RoyaltyStatementLineItem",
+    "by_title[]": "RoyaltyStatementTitleSum",
+    "by_source[]": "RoyaltyStatementSourceSum"
+  },
+  "remittance_advice": {
+    "": "RemittanceAdviceData",
+    "payer": "Contact",
+    "payee": "Contact",
+    "payments[]": "RemittancePayment"
+  },
+  "check": {
+    "": "CheckData",
+    "checks[]": "CheckEntry"
+  },
+  "pay_stub": {
+    "": "PayStubData",
+    "employer": "Contact",
+    "employee": "Contact",
+    "earnings[]": "PayStubEarning",
+    "deductions[]": "PayStubDeduction",
+    "employer_contributions[]": "PayStubEmployerContribution",
+    "time_off[]": "PayStubTimeOff",
+    "income": "PayStubIncome",
+    "income_by_type[]": "PayStubIncomeType"
+  },
+  "timesheet": {
+    "": "TimesheetData",
+    "entries[]": "TimesheetEntry",
+    "employee_totals[]": "TimesheetEmployeeTotal",
+    "by_employee[]": "TimesheetEmployeeHours",
+    "by_job[]": "TimesheetJobHours"
+  },
+  "w9": {
+    "": "W9Data",
+    "forms[]": "W9Form"
+  },
+  "brokerage_1099": {
+    "": "Brokerage1099Data",
+    "totals[]": "Brokerage1099Total",
+    "broker": "Contact",
+    "recipient": "Contact",
+    "transactions[]": "Brokerage1099Transaction"
+  },
+  "tax_return": {
+    "": "TaxReturnData",
+    "cash_flow": "TaxReturnCashFlow",
+    "lines[]": "TaxReturnLine"
+  },
+  "closing_statement": {
+    "": "ClosingStatementData",
+    "column_totals[]": "ClosingColumnTotal",
+    "buyer": "Contact",
+    "seller": "Contact",
+    "lender": "Contact",
+    "settlement_agent": "Contact",
+    "section_totals[]": "ClosingSectionTotal",
+    "line_items[]": "ClosingLineItem",
+    "section_costs[]": "ClosingSectionCost"
+  },
+  "lease": {
+    "": "LeaseData",
+    "landlord": "LeaseParty",
+    "tenant": "LeaseParty",
+    "rent_schedule[]": "LeaseRentSchedule",
+    "clauses[]": "LeaseClause",
+    "rent_by_year[]": "LeaseRentYear"
+  },
+  "loss_run": {
+    "": "LossRunData",
+    "insured": "LossRunInsured",
+    "totals": "LossRunTotals",
+    "policies[]": "LossRunPolicy",
+    "claims[]": "LossRunClaim",
+    "years[]": "LossRunYear"
+  },
+  "insurance_policy": {
+    "": "InsurancePolicyData",
+    "coverage_parts[]": "PolicyCoveragePart",
+    "agency": "Contact",
+    "insured": "PolicyInsured",
+    "vehicles[]": "PolicyVehicle",
+    "drivers[]": "PolicyDriver",
+    "locations[]": "PolicyLocation",
+    "coverages[]": "PolicyCoverage",
+    "class_codes[]": "PolicyClassCode",
+    "adjustments[]": "PolicyAdjustment",
+    "interests[]": "PolicyInterest",
+    "forms[]": "PolicyForm"
+  },
+  "certificate_of_insurance": {
+    "": "CertificateOfInsuranceData",
+    "producer": "InsuranceCertificateProducer",
+    "insured": "InsuredParty",
+    "certificate_holder": "InsuredParty",
+    "insurers[]": "InsuranceCertificateInsurer",
+    "policies[]": "InsuranceCertificatePolicy",
+    "limits[]": "InsuranceCertificateLimit"
+  },
+  "rate_confirmation": {
+    "": "RateConfirmationData",
+    "broker": "LoadBroker",
+    "carrier": "LoadCarrier",
+    "stops[]": "LoadStop",
+    "charges[]": "LoadCharge"
+  },
+  "fuel_receipt": {
+    "": "FuelReceiptData",
+    "statement": "FuelStatement",
+    "purchases[]": "FuelPurchase",
+    "totals[]": "FuelTotal",
+    "states[]": "FuelState"
+  },
+  "commercial_invoice": {
+    "": "CommercialInvoiceData",
+    "exporter": "TradeParty",
+    "importer": "TradeParty",
+    "consignee": "TradeParty",
+    "transport": "CommercialInvoiceTransport",
+    "line_items[]": "CommercialInvoiceLineItem",
+    "tariff_lines[]": "CommercialInvoiceTariffLine"
+  },
+  "packing_list": {
+    "": "PackingListData",
+    "shipper": "Contact",
+    "buyer": "Contact",
+    "consignee": "Contact",
+    "pallets[]": "PackingListPallet",
+    "items[]": "PackingListItem"
+  },
+  "pay_application": {
+    "": "PayApplicationData",
+    "contractor": "Contact",
+    "owner": "Contact",
+    "architect": "Contact",
+    "grand_total": "PayApplicationGrandTotal",
+    "line_items[]": "PayApplicationLineItem"
+  },
+  "product_catalog": {
+    "": "ProductCatalogData",
+    "supplier": "Contact",
+    "products[]": "CatalogProduct"
+  },
+  "menu": {
+    "": "MenuData",
+    "restaurant": "Contact",
+    "items[]": "MenuItem",
+    "sections[]": "MenuSection",
+    "modifiers[]": "MenuModifier"
+  },
+  "safety_data_sheet": {
+    "": "SafetyDataSheetData",
+    "manufacturer": "Contact",
+    "ingredients[]": "SafetyDataIngredient",
+    "exposure_limits[]": "SafetyDataExposureLimit",
+    "transport": "SafetyDataTransport",
+    "sara_313[]": "SafetyDataSara313",
+    "hazards[]": "SafetyDataHazard"
+  },
+  "certificate_of_analysis": {
+    "": "CertificateOfAnalysisData",
+    "issuer": "Contact",
+    "customer": "Contact",
+    "results[]": "AnalysisResult"
+  },
+  "mill_test_report": {
+    "": "MillTestReportData",
+    "mill": "Contact",
+    "customer": "Contact",
+    "limits[]": "MillTestLimit",
+    "chemistry[]": "MillTestChemistry",
+    "mechanical[]": "MillTestMechanical",
+    "heats[]": "MillTestHeat"
+  },
+  "transcript": {
+    "": "TranscriptData",
+    "degrees[]": "TranscriptDegree",
+    "courses[]": "TranscriptCourse",
+    "terms[]": "TranscriptTerm",
+    "by_subject[]": "TranscriptSubject",
+    "last_60_credits": "TranscriptLastCredits"
+  },
+  "customs_entry": {
+    "": "CustomsEntryData",
+    "consignee": "CustomsParty",
+    "importer": "CustomsParty",
+    "broker": "Contact",
+    "fees[]": "CustomsEntryFee",
+    "lines[]": "CustomsEntryLine",
+    "duties": "CustomsEntryDuties"
+  },
+  "insurance_estimate": {
+    "": "InsuranceEstimateData",
+    "summary_lines[]": "EstimateSummaryLine",
+    "categories[]": "EstimateCategory",
+    "totals[]": "EstimateTotal",
+    "items[]": "EstimateItem",
+    "claim_total": "EstimateClaimTotal",
+    "coverages[]": "EstimateCoverage",
+    "rooms[]": "EstimateRoom"
+  },
+  "deed": {
+    "": "DeedData",
+    "return_to": "DeedReturnTo",
+    "prepared_by": "DeedPreparedBy",
+    "tax_statements_to": "DeedTaxStatementsTo",
+    "recording_charges[]": "DeedRecordingCharge",
+    "parties[]": "DeedParty",
+    "tracts[]": "DeedTract",
+    "calls[]": "DeedCall"
+  },
+  "delivery_note": {
+    "": "DeliveryNoteData",
+    "issuer": "DeliveryParty",
+    "ship_from": "DeliveryParty",
+    "bill_to": "DeliveryParty",
+    "ship_to": "DeliveryParty",
+    "items[]": "DeliveryItem",
+    "discrepancies[]": "DeliveryDiscrepancy"
+  },
+  "identity_document": {
+    "": "IdentityDocumentData",
+    "documents[]": "IdentityDocument",
+    "documents[].sources[]": "IdentitySource"
+  },
+  "bank_statement_analysis": {
+    "": "BankStatementAnalysisData",
+    "summary[]": "StatementAnalysisSummary",
+    "periods[]": "StatementAnalysisPeriod",
+    "deposits[]": "StatementAnalysisDeposit",
+    "loans[]": "StatementAnalysisLoan",
+    "fees[]": "StatementAnalysisFee",
+    "daily_balances[]": "StatementAnalysisDailyBalance",
+    "gaps[]": "StatementAnalysisGap",
+    "statements[]": "AnalyzedStatement",
+    "statements[].bank": "StatementBank",
+    "statements[].account": "StatementAccount",
+    "transactions[]": "StatementAnalysisTransaction"
+  },
+  "bank_statement_profit_loss": {
+    "": "BankStatementProfitLossData",
+    "categories[]": "ProfitLossCategory",
+    "schedule_c[]": "ProfitLossScheduleC",
+    "months[]": "ProfitLossMonth",
+    "category_months[]": "ProfitLossCategoryMonth",
+    "accounts[]": "ProfitLossAccount",
+    "statements[]": "AnalyzedStatement",
+    "statements[].bank": "StatementBank",
+    "statements[].account": "StatementAccount",
+    "transactions[]": "ProfitLossTransaction"
+  },
+  "expense_report": {
+    "": "ExpenseReportData",
+    "receipts[]": "ExpenseReceipt",
+    "by_currency[]": "ExpenseCurrencyTotal",
+    "by_category[]": "ExpenseCategoryTotal",
+    "by_day[]": "ExpenseDayTotal"
+  },
+  "purchase_match": {
+    "": "PurchaseMatchData",
+    "lines[]": "PurchaseMatchLine",
+    "match[]": "PurchaseMatchRow",
+    "findings[]": "PurchaseMatchFinding",
+    "findings[].sources[]": "PurchaseMatchSource"
+  },
+  "other": {
+    "": "OtherData",
+    "parties[]": "OtherDocumentParty"
   }
 }

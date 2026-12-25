@@ -34,6 +34,7 @@ from parserkit import (
     MAX_PAGES,
     MAX_RESPONSE_BYTES,
     CheckKind,
+    DatevOptions,
     EditCheckData,
     EInvoice,
     EInvoiceOptions,
@@ -43,6 +44,8 @@ from parserkit import (
     Paginator,
     Parserkit,
     ParserkitError,
+    Payer,
+    PurchaseMatchData,
     ReadFrom,
     WaitTimeoutError,
     _client,
@@ -261,6 +264,70 @@ def test_sends_e_invoice_with_an_invoice_only() -> None:
     for target in targets:
         with pytest.raises(TypeError, match="e_invoice goes with preset invoice"):
             client.parse(b"x", e_invoice=options, **target)
+
+
+def test_sends_who_pays_and_whose_books_as_json_in_a_form() -> None:
+    payer: Payer = {"name": "Acme GmbH", "iban": "DE89370400440532013000", "pay_on": "today"}
+    datev: DatevOptions = {"consultant_number": 29098, "client_number": 55003, "chart": "SKR04"}
+    mock = Mock(json_response(job()))
+    client = mock.client()
+
+    client.parse(b"%PDF-1.7", preset="invoice", payer=payer, datev=datev)
+    body = mock.calls[0].body
+    assert f'name="payer"\r\n\r\n{json.dumps(payer)}'.encode() in body
+    assert f'name="datev"\r\n\r\n{json.dumps(datev)}'.encode() in body
+
+    with pytest.raises(TypeError, match="payer goes with preset invoice"):
+        client.parse(b"x", preset="receipt", payer=payer)
+    with pytest.raises(TypeError, match="payer goes with preset invoice"):
+        client.parse(b"x", preset="auto", payer=payer)
+    with pytest.raises(TypeError, match="datev goes with preset invoice or receipt"):
+        client.parse(b"x", preset="bank_statement", datev=datev)
+
+
+def test_reads_any_document_as_what_it_is() -> None:
+    recognized = {
+        **markdown_document(0, "scan.pdf", "pdf"),
+        "data": {"invoice_number": "INV-1"},
+        "preset": "invoice",
+        "confidence": 0.98,
+        "runner_up": "receipt",
+        "first_page": 1,
+        "last_page": 2,
+    }
+    mock = Mock(json_response(job(preset="auto", data=None, documents=[recognized])))
+    client = mock.client()
+
+    parsed = client.parse(file_url="https://example.com/scan.pdf", preset="auto", rename_pattern="{date}_{from}")
+    assert mock.calls[0].json() == {
+        "file_url": "https://example.com/scan.pdf",
+        "preset": "auto",
+        "rename_pattern": "{date}_{from}",
+    }
+    assert parsed["documents"][0]["preset"] == "invoice"
+    assert parsed["documents"][0]["last_page"] == 2
+
+    with pytest.raises(TypeError, match="rename_pattern goes with a preset or schema"):
+        client.parse(b"x", mode="split", rename_pattern="{date}")
+
+
+def test_sends_the_options_of_a_resume_and_of_an_invoice_check() -> None:
+    mock = Mock(json_response(job(preset="resume")), json_response(job(preset="purchase_match")))
+    client = mock.client()
+
+    client.parse(file_url="https://example.com/cv.pdf", preset="resume", anonymize={"schools": True})
+    assert mock.calls[0].json()["anonymize"] == {"schools": True}
+
+    matched = client.parse(
+        file_url="https://example.com/march.zip", preset="purchase_match", tolerance={"price_percent": 1}
+    )
+    assert mock.calls[1].json()["tolerance"] == {"price_percent": 1}
+    assert cast(PurchaseMatchData, matched["data"]) is not None
+
+    with pytest.raises(TypeError, match="anonymize goes with preset resume"):
+        client.parse(b"x", preset="invoice", anonymize={})
+    with pytest.raises(TypeError, match="tolerance goes with preset purchase_match"):
+        client.parse(b"x", preset="invoice", tolerance={"quantity": 1})
 
 
 def test_gives_a_documents_markdown_with_its_pages() -> None:
