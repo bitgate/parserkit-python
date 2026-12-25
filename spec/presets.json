@@ -1,5 +1,5 @@
 {
-  "source": "bitgate/parserkit@13cf6c3605c97a0821a2c9d3085d17c622b165bf container/src/presets",
+  "source": "bitgate/parserkit@aa7ea75399dbc28ce1f8f86f0baca46f1a2e99d2 container/src/presets",
   "presets": {
     "invoice": {
       "type": "object",
@@ -5083,7 +5083,7 @@
             "string",
             "null"
           ],
-          "description": "First day of the period, only where the period is printed as a range",
+          "description": "First day of the period, only where the period is printed as a range, never the date of a balance",
           "format": "date"
         },
         "period_end": {
@@ -5260,7 +5260,7 @@
                   "string",
                   "null"
                 ],
-                "description": "Title of the song, recording or book, also where a heading prints it once for its rows"
+                "description": "Title of the song, recording or book alone, without its number or format, also where a heading prints it once for the rows and formats below it"
               },
               "artist": {
                 "type": [
@@ -5302,7 +5302,7 @@
                   "string",
                   "null"
                 ],
-                "description": "Format, right or income type, like Hardcover, Stream, Mechanical or Audio license"
+                "description": "Format, right or income type, like Hardcover, Stream, Mechanical or Audio license, also where a heading prints it once for its rows; never the sales channel"
               },
               "period": {
                 "type": [
