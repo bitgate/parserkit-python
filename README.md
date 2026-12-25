@@ -208,6 +208,31 @@ client.files.download_to(redacted, "statement-redacted.pdf", name="redacted.pdf"
 print(cast(RedactData, redacted["data"])["categories"])
 ```
 
+### PDF/A, accessibility and edit checks
+
+These modes take one PDF of up to 250 pages and no preset:
+
+| `mode` | What you get |
+|---|---|
+| `pdfa` | `pdfa.pdf` as PDF/A-2b, checked with veraPDF, looking the way the original does |
+| `pdfa_check` | what keeps the file from being PDF/A, free |
+| `remediate` | `remediated.pdf`, tagged to pass PDF/UA-1, with alt texts |
+| `accessibility_check` | the file's PDF/UA-1 failures, free |
+| `edit_check` | signs that the PDF was edited, each with its page and place |
+
+```python
+from typing import cast
+
+from parserkit import EditCheckData
+
+archived = client.parse("brief.pdf", mode="pdfa")
+client.files.download_to(archived, "brief-pdfa.pdf", name="pdfa.pdf")
+
+checked = client.parse("payslip.pdf", mode="edit_check")
+for sign in cast(EditCheckData, checked["data"])["signs"]:
+    print(sign["strength"], sign["title"], sign["pages"])
+```
+
 ## Files and uploads
 
 `file` takes a path (`str` or `pathlib.Path`), `bytes`, or a file opened in binary mode. Files up to 25 MB (25,000,000 bytes) go straight into the request. Bigger files are sent to a signed upload link first; `parse` does this for you, streaming from disk when you pass a path. The API takes up to 100 MB (100,000,000 bytes) per file and answers 413 `FILE_TOO_LARGE` for a bigger upload. Your key's daily upload allowance also applies; past it the API answers `RATE_LIMITED` with a `Retry-After` until midnight UTC.

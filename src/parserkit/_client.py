@@ -266,9 +266,9 @@ def _parse_fields(
     **settings: Any,
 ) -> Dict[str, Any]:
     targets = sum(value is not None for value in (preset, schema_id, schema))
-    if mode in ("split", "redact", "markdown"):
+    if mode is not None and mode != "parse":
         if targets != 0:
-            raise TypeError(f"a {mode} job takes no preset, schema_id or schema")
+            raise TypeError(f"mode {mode} takes no preset, schema_id or schema")
     elif targets != 1:
         raise TypeError("pass exactly one of preset, schema_id or schema")
     if field_rules is not None and schema is None:
@@ -934,8 +934,9 @@ class Parserkit:
         """Parses one document: a file (path, bytes or binary file object), a file_url or an upload_id.
 
         mode="split" cuts a pile of scans into one PDF per document and mode="redact" blacks out personal data
-        (redact_categories, default all); mode="markdown" gives back Markdown (see markdown()). None of them takes a
-        preset or schema. With preset="invoice", e_invoice also writes each invoice as an e-invoice. Files over 25 MB
+        (redact_categories, default all); mode="markdown" gives back Markdown (see markdown()). The PDF modes rework or
+        check one PDF: pdfa, pdfa_check, remediate, accessibility_check and edit_check. None of them takes a preset or
+        schema. With preset="invoice", e_invoice also writes each invoice as an e-invoice. Files over 25 MB
         go through an upload link first. With wait (the default) it returns the finished job and raises JobFailedError
         when the job fails; with wait=False it returns the job as it stands, sends ?wait=0 and ignores wait_s.
         """
@@ -1560,8 +1561,9 @@ class AsyncParserkit:
         """Parses one document: a file (path, bytes or binary file object), a file_url or an upload_id.
 
         mode="split" cuts a pile of scans into one PDF per document and mode="redact" blacks out personal data
-        (redact_categories, default all); mode="markdown" gives back Markdown (see markdown()). None of them takes a
-        preset or schema. With preset="invoice", e_invoice also writes each invoice as an e-invoice. Files over 25 MB
+        (redact_categories, default all); mode="markdown" gives back Markdown (see markdown()). The PDF modes rework or
+        check one PDF: pdfa, pdfa_check, remediate, accessibility_check and edit_check. None of them takes a preset or
+        schema. With preset="invoice", e_invoice also writes each invoice as an e-invoice. Files over 25 MB
         go through an upload link first. With wait (the default) it returns the finished job and raises JobFailedError
         when the job fails; with wait=False it returns the job as it stands, sends ?wait=0 and ignores wait_s.
         """

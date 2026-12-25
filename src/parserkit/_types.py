@@ -6,9 +6,12 @@ from typing import IO, Any, Dict, List, Literal, Optional, TypedDict, Union
 from ._presets import Preset
 
 JobStatus = Literal["queued", "running", "succeeded", "failed"]
-JobSource = Literal["api", "inbox", "sample", "workbench", "mcp", "tool"]
-JobMode = Literal["parse", "schema_from_sample", "split", "redact", "markdown"]
-ParseMode = Literal["parse", "split", "redact", "markdown"]
+JobSource = Literal["api", "inbox", "sample", "workbench", "mcp", "tool", "upload_link"]
+PdfMode = Literal["remediate", "accessibility_check", "pdfa", "pdfa_check", "edit_check"]
+"""remediate and accessibility_check are about PDF/UA-1, pdfa and pdfa_check about PDF/A, and edit_check looks for
+signs that a PDF was edited. The two checks are free."""
+JobMode = Union[Literal["parse", "schema_from_sample", "split", "redact", "markdown"], PdfMode]
+ParseMode = Union[Literal["parse", "split", "redact", "markdown"], PdfMode]
 FileKind = Literal["pdf", "image", "tiff", "heic", "docx", "xlsx", "csv", "html", "text", "eml", "msg", "zip", "xml"]
 DocumentOrigin = Literal["file", "attachment", "body", "zip_entry"]
 VerificationStatus = Literal["verified", "partial", "unverified", "discrepancy"]
@@ -445,6 +448,169 @@ class RedactData(TypedDict):
     redactions: int
     categories: Dict[RedactCategory, int]
     pages: List[RedactedPage]
+
+
+class AccessibilityProblem(TypedDict):
+    title: str
+    wcag: Optional[str]
+    count: int
+
+
+class AccessibilityBefore(TypedDict):
+    failed_rules: int
+    failed_checks: int
+    #: The 12 worst.
+    issues: List[AccessibilityProblem]
+
+
+class AccessibilityFixes(TypedDict):
+    mode: str
+    headings: int
+    paragraphs: int
+    tables: int
+    lists: int
+    figures: int
+    alt_texts: int
+    decorative_images: int
+    links: int
+    form_fields: int
+    ocr_pages: int
+    title: Optional[str]
+    language: Optional[str]
+
+
+class RemediateData(TypedDict):
+    """A remediate job's data. remediated.pdf passes PDF/UA-1; a file that can't fails with REMEDIATION_FAILED."""
+
+    compliant: Literal[True]
+    standard: str
+    #: None when the original could not be checked.
+    before: Optional[AccessibilityBefore]
+    fixes: AccessibilityFixes
+
+
+class AccessibilityIssue(TypedDict):
+    title: str
+    wcag: Optional[str]
+    description: str
+    rules: List[str]
+    count: int
+    pages: List[int]
+
+
+class AccessibilityCheckData(TypedDict):
+    """An accessibility_check job's data; issues holds the 12 worst, in plain English."""
+
+    standard: str
+    validator: str
+    compliant: bool
+    failed_rules: int
+    failed_checks: int
+    issues: List[AccessibilityIssue]
+
+
+class PdfaProblem(TypedDict):
+    title: str
+    count: int
+
+
+class PdfaBefore(TypedDict):
+    claimed: Optional[str]
+    failed_rules: int
+    failed_checks: int
+    issues: List[PdfaProblem]
+
+
+class PdfaChanges(TypedDict):
+    fonts_embedded: List[str]
+    fonts_repaired: List[str]
+    removed: List[str]
+    #: Pages that became a picture of themselves with their text behind it.
+    flattened_pages: List[int]
+    attachments: List[str]
+
+
+class PdfaData(TypedDict):
+    """A pdfa job's data. pdfa.pdf passes veraPDF; a file that can't fails with REMEDIATION_FAILED."""
+
+    compliant: Literal[True]
+    #: PDF/A-2b, or PDF/A-3b for a PDF with files attached.
+    standard: str
+    #: The file was valid PDF/A before and came back as it was.
+    already_compliant: bool
+    before: Optional[PdfaBefore]
+    changes: PdfaChanges
+
+
+class PdfaIssue(TypedDict):
+    title: str
+    fix: str
+    rules: List[str]
+    count: int
+    pages: List[int]
+
+
+class PdfaCheckData(TypedDict):
+    """A pdfa_check job's data; issues holds the 12 most serious, each with how to fix it."""
+
+    #: The level the file was checked against: the one it claims, else PDF/A-2b.
+    standard: str
+    claimed: Optional[str]
+    validator: str
+    compliant: bool
+    failed_rules: int
+    failed_checks: int
+    issues: List[PdfaIssue]
+
+
+class _EditedPlace(TypedDict):
+    page: int
+    bbox: List[float]
+    text: str
+
+
+class EditedPlace(_EditedPlace, total=False):
+    """Where an edit is: the text there now, and in was the text it replaced where the file still holds that."""
+
+    was: str
+    note: str
+
+
+class EditSign(TypedDict):
+    kind: str
+    title: str
+    detail: str
+    count: int
+    pages: List[int]
+    #: A weak sign says little by itself: merging or signing a file leaves some too.
+    strength: Literal["strong", "weak"]
+    items: List[EditedPlace]
+
+
+class PdfSignature(TypedDict):
+    kind: Literal["signature", "timestamp"]
+    name: Optional[str]
+    date: Optional[str]
+    covers_whole_file: bool
+
+
+class PdfHistory(TypedDict):
+    created: Optional[str]
+    modified: Optional[str]
+    creator: Optional[str]
+    producer: Optional[str]
+    saves: int
+    signatures: List[PdfSignature]
+
+
+class EditCheckData(TypedDict):
+    """An edit_check job's data. none_found is no proof that a file is untouched."""
+
+    #: cannot_tell: the pages are pictures or could not be read.
+    verdict: Literal["signs_found", "none_found", "cannot_tell"]
+    summary: str
+    signs: List[EditSign]
+    history: PdfHistory
 
 
 class MarkdownPage(TypedDict):

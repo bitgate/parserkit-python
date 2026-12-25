@@ -34,6 +34,7 @@ from parserkit import (
     MAX_PAGES,
     MAX_RESPONSE_BYTES,
     CheckKind,
+    EditCheckData,
     EInvoice,
     EInvoiceOptions,
     JobFailedError,
@@ -198,6 +199,23 @@ def test_sends_split_and_redact_jobs_without_a_target() -> None:
     assert b'name="redact_categories"\r\n\r\n["ssn", "name"]' in body
     client.parse(file_url="https://example.com/pile.pdf", mode="split")
     assert mock.calls[1].json() == {"file_url": "https://example.com/pile.pdf", "mode": "split"}
+
+
+def test_sends_a_pdf_mode_by_itself() -> None:
+    url = "https://example.com/brief.pdf"
+    sign = {"kind": "covered_text", "title": "Text was covered up", "strength": "strong", "count": 1, "pages": [2]}
+    data = {"verdict": "signs_found", "signs": [sign]}
+    mock = Mock(
+        json_response(job(mode="pdfa", preset=None)), json_response(job(mode="edit_check", preset=None, data=data))
+    )
+    client = mock.client()
+
+    client.parse(file_url=url, mode="pdfa")
+    assert mock.calls[0].json() == {"file_url": url, "mode": "pdfa"}
+    checked = cast(EditCheckData, client.parse(file_url=url, mode="edit_check")["data"])
+    assert [found["pages"] for found in checked["signs"]] == [[2]]
+    with pytest.raises(TypeError):
+        client.parse(b"x", mode="pdfa_check", preset="invoice")
 
 
 def test_checks_the_mode() -> None:
