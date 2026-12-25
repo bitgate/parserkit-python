@@ -15,18 +15,38 @@ from typing import Any, Callable, Iterator, List, Optional, Tuple, cast, get_arg
 
 import httpx
 import pytest
-from conftest import API_KEY, Clock, Mock, api_error, job, json_response, output
+from conftest import (
+    API_KEY,
+    LETTER,
+    REPORT,
+    Clock,
+    Mock,
+    api_error,
+    job,
+    json_response,
+    markdown_document,
+    markdown_job,
+    output,
+)
 
 from parserkit import (
     MAX_JOB_RESPONSE_BYTES,
     MAX_PAGES,
     MAX_RESPONSE_BYTES,
     CheckKind,
+    DatevOptions,
+    EditCheckData,
+    EInvoice,
+    EInvoiceOptions,
     JobFailedError,
+    MarkdownData,
     NetworkError,
     Paginator,
     Parserkit,
     ParserkitError,
+    Payer,
+    PurchaseMatchData,
+    ReadFrom,
     WaitTimeoutError,
     _client,
     _flow,
@@ -184,6 +204,23 @@ def test_sends_split_and_redact_jobs_without_a_target() -> None:
     assert mock.calls[1].json() == {"file_url": "https://example.com/pile.pdf", "mode": "split"}
 
 
+def test_sends_a_pdf_mode_by_itself() -> None:
+    url = "https://example.com/brief.pdf"
+    sign = {"kind": "covered_text", "title": "Text was covered up", "strength": "strong", "count": 1, "pages": [2]}
+    data = {"verdict": "signs_found", "signs": [sign]}
+    mock = Mock(
+        json_response(job(mode="pdfa", preset=None)), json_response(job(mode="edit_check", preset=None, data=data))
+    )
+    client = mock.client()
+
+    client.parse(file_url=url, mode="pdfa")
+    assert mock.calls[0].json() == {"file_url": url, "mode": "pdfa"}
+    checked = cast(EditCheckData, client.parse(file_url=url, mode="edit_check")["data"])
+    assert [found["pages"] for found in checked["signs"]] == [[2]]
+    with pytest.raises(TypeError):
+        client.parse(b"x", mode="pdfa_check", preset="invoice")
+
+
 def test_checks_the_mode() -> None:
     client = Mock().client()
     with pytest.raises(TypeError):
@@ -194,6 +231,205 @@ def test_checks_the_mode() -> None:
         client.parse(b"x", mode="split", redact_categories=["ssn"])
     with pytest.raises(TypeError):
         client.parse(b"x", mode="redact", redact_categories="ssn")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        client.parse(b"x", mode="markdown", preset="invoice")
+
+
+def test_sends_e_invoice_with_an_invoice_only() -> None:
+    options: EInvoiceOptions = {
+        "format": "xrechnung",
+        "seller": {"name": "Acme GmbH", "vat_id": "DE123456789", "endpoint": {"scheme": "EM", "id": "ap@acme.de"}},
+    }
+    issue = {"rule": "BR-DE-15", "severity": "error", "field": "buyer_reference", "message": "it is missing"}
+    written: EInvoice = {"format": "xrechnung", "file": "xrechnung.xml", "valid": False, "issues": [cast(Any, issue)]}
+    source: ReadFrom = {
+        "format": "cii",
+        "profile": "EN 16931",
+        "file": "factur-x.xml",
+        "credit_note": False,
+    }
+    document = {**markdown_document(0, "invoice.pdf", "pdf"), "e_invoice": written, "read_from": source}
+    mock = Mock(json_response(job(documents=[document])), json_response(job()))
+    client = mock.client()
+
+    parsed = client.parse(file_url="https://example.com/a.pdf", preset="invoice", e_invoice=options)["documents"][0]
+    assert mock.calls[0].json() == {"file_url": "https://example.com/a.pdf", "preset": "invoice", "e_invoice": options}
+    assert parsed["e_invoice"]["issues"][0]["rule"] == "BR-DE-15"
+    assert parsed["read_from"]["format"] == "cii"
+
+    client.parse(b"%PDF-1.7", preset="invoice", e_invoice={"format": "zugferd"})
+    assert b'name="e_invoice"\r\n\r\n{"format": "zugferd"}' in mock.calls[1].body
+
+    targets: List[Any] = [{"preset": "receipt"}, {"schema_id": "sch_1"}, {"mode": "markdown"}]
+    for target in targets:
+        with pytest.raises(TypeError, match="e_invoice goes with preset invoice"):
+            client.parse(b"x", e_invoice=options, **target)
+
+
+def test_sends_who_pays_and_whose_books_as_json_in_a_form() -> None:
+    payer: Payer = {"name": "Acme GmbH", "iban": "DE89370400440532013000", "pay_on": "today"}
+    datev: DatevOptions = {"consultant_number": 29098, "client_number": 55003, "chart": "SKR04"}
+    mock = Mock(json_response(job()))
+    client = mock.client()
+
+    client.parse(b"%PDF-1.7", preset="invoice", payer=payer, datev=datev)
+    body = mock.calls[0].body
+    assert f'name="payer"\r\n\r\n{json.dumps(payer)}'.encode() in body
+    assert f'name="datev"\r\n\r\n{json.dumps(datev)}'.encode() in body
+
+    with pytest.raises(TypeError, match="payer goes with preset invoice"):
+        client.parse(b"x", preset="receipt", payer=payer)
+    with pytest.raises(TypeError, match="payer goes with preset invoice"):
+        client.parse(b"x", preset="auto", payer=payer)
+    with pytest.raises(TypeError, match="datev goes with preset invoice or receipt"):
+        client.parse(b"x", preset="bank_statement", datev=datev)
+
+
+def test_reads_any_document_as_what_it_is() -> None:
+    recognized = {
+        **markdown_document(0, "scan.pdf", "pdf"),
+        "data": {"invoice_number": "INV-1"},
+        "preset": "invoice",
+        "confidence": 0.98,
+        "runner_up": "receipt",
+        "first_page": 1,
+        "last_page": 2,
+    }
+    mock = Mock(json_response(job(preset="auto", data=None, documents=[recognized])))
+    client = mock.client()
+
+    parsed = client.parse(file_url="https://example.com/scan.pdf", preset="auto", rename_pattern="{date}_{from}")
+    assert mock.calls[0].json() == {
+        "file_url": "https://example.com/scan.pdf",
+        "preset": "auto",
+        "rename_pattern": "{date}_{from}",
+    }
+    assert parsed["documents"][0]["preset"] == "invoice"
+    assert parsed["documents"][0]["last_page"] == 2
+
+    with pytest.raises(TypeError, match="rename_pattern goes with a preset or schema"):
+        client.parse(b"x", mode="split", rename_pattern="{date}")
+
+
+def test_sends_the_options_of_a_resume_and_of_an_invoice_check() -> None:
+    mock = Mock(json_response(job(preset="resume")), json_response(job(preset="purchase_match")))
+    client = mock.client()
+
+    client.parse(file_url="https://example.com/cv.pdf", preset="resume", anonymize={"schools": True})
+    assert mock.calls[0].json()["anonymize"] == {"schools": True}
+
+    matched = client.parse(
+        file_url="https://example.com/march.zip", preset="purchase_match", tolerance={"price_percent": 1}
+    )
+    assert mock.calls[1].json()["tolerance"] == {"price_percent": 1}
+    assert cast(PurchaseMatchData, matched["data"]) is not None
+
+    with pytest.raises(TypeError, match="anonymize goes with preset resume"):
+        client.parse(b"x", preset="invoice", anonymize={})
+    with pytest.raises(TypeError, match="tolerance goes with preset purchase_match"):
+        client.parse(b"x", preset="invoice", tolerance={"quantity": 1})
+
+
+def test_gives_a_documents_markdown_with_its_pages() -> None:
+    answer = markdown_job(REPORT)
+    mock = Mock(json_response(answer))
+    result = mock.client().markdown(b"%PDF-1.7", file_name="report.pdf", password="s3cret", metadata={"order": "42"})
+    assert result["markdown"] == "# Report\n\nRevenue was $1,204."
+    assert result["pages"] == REPORT["data"]["pages"]
+    assert result["pages"][1]["footer"] == "Page 2 of 2"
+    assert result["job"] == answer
+
+    assert mock.calls[0].url == "https://api.parserkit.com/v1/parse?wait=60"
+    body = mock.calls[0].body
+    assert re.findall(rb'name="(\w+)"', body) == [b"mode", b"password", b"metadata", b"file_name", b"file"]
+    assert b'name="mode"\r\n\r\nmarkdown' in body
+
+
+def test_joins_the_markdown_of_several_documents() -> None:
+    report = {**REPORT, "name": "report--final.pdf"}
+    mock = Mock(json_response(markdown_job(report, LETTER)))
+    result = mock.client().markdown(file_url="https://example.com/mail.eml")
+    assert mock.calls[0].json() == {"file_url": "https://example.com/mail.eml", "mode": "markdown"}
+    assert result["markdown"] == (
+        "<!-- file: report- -final.pdf -->\n\n# Report\n\nRevenue was $1,204.\n\n"
+        "<!-- file: letter.docx -->\n\nDear Ann,"
+    )
+    assert result["pages"] == [*REPORT["data"]["pages"], *LETTER["data"]["pages"]]
+    assert result["documents"][1] == {
+        "index": 1,
+        "name": "letter.docx",
+        "kind": "docx",
+        "verification": LETTER["verification"],
+        **LETTER["data"],
+    }
+
+
+def test_waits_for_the_markdown(clock: Clock) -> None:
+    running = markdown_job(status="running")
+    mock = Mock(json_response(running, 202, {"retry-after": "2"}), json_response(markdown_job(LETTER)))
+    assert mock.client().markdown(upload_id="upl_1", wait_s=20)["markdown"] == "Dear Ann,"
+    assert [call.url for call in mock.calls] == [
+        "https://api.parserkit.com/v1/parse?wait=20",
+        "https://api.parserkit.com/v1/jobs/job_0123456789abcdef?wait=20",
+    ]
+    assert clock.sleeps[0] == 2
+
+
+def test_loads_markdown_too_big_to_come_inline() -> None:
+    omitted = markdown_job(
+        {**REPORT, "data": None, "verification": None},
+        data_omitted=True,
+        data_url="https://files.parserkit.com/d/x/data.json?exp=1&sig=s",
+        data_url_expires_at="2999-01-01T00:00:00.000Z",
+    )
+    mock = Mock(json_response(omitted), json_response({"documents": [REPORT], "warnings": []}))
+    result = mock.client().markdown(file_url="https://example.com/book.pdf")
+    assert result["markdown"] == REPORT["data"]["markdown"]
+    assert mock.calls[1].url == omitted["data_url"]
+
+
+def test_raises_when_there_is_no_markdown_to_give() -> None:
+    failed = markdown_job(status="failed", error={"code": "PASSWORD_REQUIRED", "message": "locked"})
+    mock = Mock(json_response({"error": failed["error"], "job": failed}, 422))
+    with pytest.raises(JobFailedError) as failure:
+        mock.client().markdown(b"%PDF")
+    assert failure.value.code == "PASSWORD_REQUIRED"
+
+    slow = Mock(*[json_response(markdown_job(status="running")) for _ in range(10)])
+    with pytest.raises(WaitTimeoutError):
+        slow.client().markdown(file_url="https://example.com/a.pdf", wait_timeout=5)
+
+
+@pytest.mark.parametrize("data", [None, {"pages": []}, {"markdown": "# Report"}])
+def test_refuses_a_document_without_its_markdown(data: Any) -> None:
+    mock = Mock(json_response(markdown_job({**REPORT, "data": data})))
+    with pytest.raises(ParserkitError) as info:
+        mock.client().markdown(file_url="https://example.com/a.pdf")
+    assert info.value.code == "INVALID_RESPONSE"
+    assert info.value.message == "document 0 of job job_0123456789abcdef came without its Markdown"
+
+
+def test_parses_to_markdown_without_a_target() -> None:
+    mock = Mock(json_response(markdown_job(LETTER)))
+    parsed = mock.client().parse(file_url="https://example.com/letter.docx", mode="markdown")
+    assert cast(MarkdownData, parsed["data"])["pages"][0]["markdown"] == "Dear Ann,"
+    assert mock.calls[0].json() == {"file_url": "https://example.com/letter.docx", "mode": "markdown"}
+
+
+def test_sends_describe_figures_with_markdown_only() -> None:
+    mock = Mock(json_response(markdown_job(LETTER)), json_response(markdown_job(LETTER)))
+    client = mock.client()
+    client.markdown(b"%PDF-1.7", describe_figures=False)
+    assert b'name="describe_figures"\r\n\r\nfalse' in mock.calls[0].body
+
+    url = "https://example.com/letter.docx"
+    client.parse(file_url=url, mode="markdown", describe_figures=True)
+    assert mock.calls[1].json() == {"file_url": url, "mode": "markdown", "describe_figures": True}
+
+    targets: List[Any] = [{"preset": "invoice"}, {"mode": "split"}, {"mode": "redact"}]
+    for target in targets:
+        with pytest.raises(TypeError, match="describe_figures goes with mode markdown"):
+            client.parse(b"x", describe_figures=False, **target)
 
 
 def test_reuses_one_idempotency_key_across_retries(clock: Clock) -> None:

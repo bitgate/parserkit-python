@@ -20,7 +20,10 @@ from ._flow import OMIT, Call, Config, Flow, Options, ParseRequest, Received, Sl
 from ._pagination import AsyncPaginator, Paginator
 from ._presets import Preset
 from ._types import (
+    AnonymizeOptions,
+    DatevOptions,
     Deleted,
+    EInvoiceOptions,
     FieldRule,
     FileInput,
     GlAccount,
@@ -28,12 +31,16 @@ from ._types import (
     InboxEvent,
     Job,
     JobOutput,
+    JobPreset,
     JobSource,
     JobStatus,
     JobSummary,
     JsonSchema,
+    MarkdownResult,
+    MatchTolerance,
     OutputName,
     ParseMode,
+    Payer,
     RedactCategory,
     Schema,
     Upload,
@@ -254,17 +261,24 @@ def _parse_request(
 
 def _parse_fields(
     mode: Optional[ParseMode],
-    preset: Optional[Preset],
+    preset: Optional[JobPreset],
     schema_id: Optional[str],
     schema: Optional[JsonSchema],
     field_rules: Optional[List[FieldRule]],
     redact_categories: Optional[Sequence[RedactCategory]],
+    e_invoice: Optional[EInvoiceOptions],
+    payer: Optional[Payer],
+    datev: Optional[DatevOptions],
+    anonymize: Optional[AnonymizeOptions],
+    tolerance: Optional[MatchTolerance],
+    rename_pattern: Optional[str],
+    describe_figures: Optional[bool],
     **settings: Any,
 ) -> Dict[str, Any]:
     targets = sum(value is not None for value in (preset, schema_id, schema))
-    if mode in ("split", "redact"):
+    if mode is not None and mode != "parse":
         if targets != 0:
-            raise TypeError(f"a {mode} job takes no preset, schema_id or schema")
+            raise TypeError(f"mode {mode} takes no preset, schema_id or schema")
     elif targets != 1:
         raise TypeError("pass exactly one of preset, schema_id or schema")
     if field_rules is not None and schema is None:
@@ -273,6 +287,19 @@ def _parse_fields(
         raise TypeError("redact_categories go with mode redact")
     if isinstance(redact_categories, str):
         raise TypeError("redact_categories takes a list of categories")
+    for name, option, presets in (
+        ("e_invoice", e_invoice, ("invoice",)),
+        ("payer", payer, ("invoice",)),
+        ("datev", datev, ("invoice", "receipt")),
+        ("anonymize", anonymize, ("resume",)),
+        ("tolerance", tolerance, ("purchase_match",)),
+    ):
+        if option is not None and preset not in presets:
+            raise TypeError(f"{name} goes with preset {' or '.join(presets)}")
+    if rename_pattern is not None and targets == 0:
+        raise TypeError("rename_pattern goes with a preset or schema")
+    if describe_figures is not None and mode != "markdown":
+        raise TypeError("describe_figures goes with mode markdown")
     categories = None if redact_categories is None else list(redact_categories)
     return _flow.given(
         mode=mode,
@@ -281,6 +308,13 @@ def _parse_fields(
         schema=schema,
         field_rules=field_rules,
         redact_categories=categories,
+        e_invoice=e_invoice,
+        payer=payer,
+        datev=datev,
+        anonymize=anonymize,
+        tolerance=tolerance,
+        rename_pattern=rename_pattern,
+        describe_figures=describe_figures,
         **settings,
     )
 
@@ -637,7 +671,7 @@ class Inboxes:
         self,
         *,
         local_part: Optional[str] = None,
-        preset: Optional[Preset] = None,
+        preset: Optional[JobPreset] = None,
         schema_id: Optional[str] = None,
         webhook_url: Optional[str] = None,
         allowed_senders: Optional[List[str]] = None,
@@ -667,7 +701,7 @@ class Inboxes:
         self,
         inbox_id: str,
         *,
-        preset: Optional[Preset] = OMIT,
+        preset: Optional[JobPreset] = OMIT,
         schema_id: Optional[str] = OMIT,
         webhook_url: Optional[str] = OMIT,
         allowed_senders: List[str] = OMIT,
@@ -900,11 +934,18 @@ class Parserkit:
         file_name: Optional[str] = None,
         content_type: Optional[str] = None,
         mode: Optional[ParseMode] = None,
-        preset: Optional[Preset] = None,
+        preset: Optional[JobPreset] = None,
         schema_id: Optional[str] = None,
         schema: Optional[JsonSchema] = None,
         field_rules: Optional[List[FieldRule]] = None,
         redact_categories: Optional[Sequence[RedactCategory]] = None,
+        e_invoice: Optional[EInvoiceOptions] = None,
+        payer: Optional[Payer] = None,
+        datev: Optional[DatevOptions] = None,
+        anonymize: Optional[AnonymizeOptions] = None,
+        tolerance: Optional[MatchTolerance] = None,
+        rename_pattern: Optional[str] = None,
+        describe_figures: Optional[bool] = None,
         password: Optional[str] = None,
         vault: Optional[bool] = None,
         gl_accounts: Optional[List[GlAccount]] = None,
@@ -922,10 +963,13 @@ class Parserkit:
         """Parses one document: a file (path, bytes or binary file object), a file_url or an upload_id.
 
         mode="split" cuts a pile of scans into one PDF per document and mode="redact" blacks out personal data
-        (redact_categories, default all); neither takes a preset or schema. Files over 25 MB go through an upload
-        link first. With wait (the default) it returns the finished job and
-        raises JobFailedError when the job fails; with wait=False it returns the job as it stands, sends ?wait=0
-        and ignores wait_s.
+        (redact_categories, default all); mode="markdown" gives back Markdown (see markdown()). The PDF modes rework or
+        check one PDF: pdfa, pdfa_check, remediate, accessibility_check and edit_check. None of them takes a preset or
+        schema. preset="auto" recognizes each document and reads it as its own type. With preset="invoice", e_invoice also
+        writes each invoice as an e-invoice, payer a SEPA file that pays them and datev a booking batch; anonymize goes
+        with resume and tolerance with purchase_match. rename_pattern names the files of renamed.zip. Files over 25 MB
+        go through an upload link first. With wait (the default) it returns the finished job and raises JobFailedError
+        when the job fails; with wait=False it returns the job as it stands, sends ?wait=0 and ignores wait_s.
         """
         fields = _parse_fields(
             mode,
@@ -934,6 +978,13 @@ class Parserkit:
             schema,
             field_rules,
             redact_categories,
+            e_invoice,
+            payer,
+            datev,
+            anonymize,
+            tolerance,
+            rename_pattern,
+            describe_figures,
             password=password,
             vault=vault,
             gl_accounts=gl_accounts,
@@ -957,6 +1008,54 @@ class Parserkit:
             options,
         )
         return self._driver.run(_flow.parse_flow(self._config, request))
+
+    def markdown(
+        self,
+        file: Optional[FileInput] = None,
+        *,
+        file_url: Optional[str] = None,
+        upload_id: Optional[str] = None,
+        file_name: Optional[str] = None,
+        content_type: Optional[str] = None,
+        describe_figures: Optional[bool] = None,
+        password: Optional[str] = None,
+        vault: Optional[bool] = None,
+        retain_source: Optional[bool] = None,
+        webhook_url: Optional[str] = None,
+        metadata: Optional[Dict[str, str]] = None,
+        wait_s: Optional[float] = None,
+        wait_timeout: float = DEFAULT_WAIT_TIMEOUT_S,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        max_retries: Optional[int] = None,
+    ) -> MarkdownResult:
+        """Turns a document into Markdown: a file (path, bytes or binary file object), a file_url or an upload_id.
+
+        Waits for the result like parse and raises JobFailedError when the job fails. A ZIP or an email can hold
+        several documents: markdown joins them, each under a comment with its name, and documents has each one on its
+        own. Charts and photos get a short written description; describe_figures=False keeps only the text printed on
+        the page.
+        """
+        job = self.parse(
+            file,
+            file_url=file_url,
+            upload_id=upload_id,
+            file_name=file_name,
+            content_type=content_type,
+            mode="markdown",
+            describe_figures=describe_figures,
+            password=password,
+            vault=vault,
+            retain_source=retain_source,
+            webhook_url=webhook_url,
+            metadata=metadata,
+            wait_s=wait_s,
+            wait_timeout=wait_timeout,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return _flow.markdown_of(self.jobs.load_data(job, timeout=timeout, max_retries=max_retries))
 
     def close(self) -> None:
         """Closes the HTTP client, unless you passed your own."""
@@ -1232,7 +1331,7 @@ class AsyncInboxes:
         self,
         *,
         local_part: Optional[str] = None,
-        preset: Optional[Preset] = None,
+        preset: Optional[JobPreset] = None,
         schema_id: Optional[str] = None,
         webhook_url: Optional[str] = None,
         allowed_senders: Optional[List[str]] = None,
@@ -1263,7 +1362,7 @@ class AsyncInboxes:
         self,
         inbox_id: str,
         *,
-        preset: Optional[Preset] = OMIT,
+        preset: Optional[JobPreset] = OMIT,
         schema_id: Optional[str] = OMIT,
         webhook_url: Optional[str] = OMIT,
         allowed_senders: List[str] = OMIT,
@@ -1474,11 +1573,18 @@ class AsyncParserkit:
         file_name: Optional[str] = None,
         content_type: Optional[str] = None,
         mode: Optional[ParseMode] = None,
-        preset: Optional[Preset] = None,
+        preset: Optional[JobPreset] = None,
         schema_id: Optional[str] = None,
         schema: Optional[JsonSchema] = None,
         field_rules: Optional[List[FieldRule]] = None,
         redact_categories: Optional[Sequence[RedactCategory]] = None,
+        e_invoice: Optional[EInvoiceOptions] = None,
+        payer: Optional[Payer] = None,
+        datev: Optional[DatevOptions] = None,
+        anonymize: Optional[AnonymizeOptions] = None,
+        tolerance: Optional[MatchTolerance] = None,
+        rename_pattern: Optional[str] = None,
+        describe_figures: Optional[bool] = None,
         password: Optional[str] = None,
         vault: Optional[bool] = None,
         gl_accounts: Optional[List[GlAccount]] = None,
@@ -1496,10 +1602,13 @@ class AsyncParserkit:
         """Parses one document: a file (path, bytes or binary file object), a file_url or an upload_id.
 
         mode="split" cuts a pile of scans into one PDF per document and mode="redact" blacks out personal data
-        (redact_categories, default all); neither takes a preset or schema. Files over 25 MB go through an upload
-        link first. With wait (the default) it returns the finished job and
-        raises JobFailedError when the job fails; with wait=False it returns the job as it stands, sends ?wait=0
-        and ignores wait_s.
+        (redact_categories, default all); mode="markdown" gives back Markdown (see markdown()). The PDF modes rework or
+        check one PDF: pdfa, pdfa_check, remediate, accessibility_check and edit_check. None of them takes a preset or
+        schema. preset="auto" recognizes each document and reads it as its own type. With preset="invoice", e_invoice also
+        writes each invoice as an e-invoice, payer a SEPA file that pays them and datev a booking batch; anonymize goes
+        with resume and tolerance with purchase_match. rename_pattern names the files of renamed.zip. Files over 25 MB
+        go through an upload link first. With wait (the default) it returns the finished job and raises JobFailedError
+        when the job fails; with wait=False it returns the job as it stands, sends ?wait=0 and ignores wait_s.
         """
         fields = _parse_fields(
             mode,
@@ -1508,6 +1617,13 @@ class AsyncParserkit:
             schema,
             field_rules,
             redact_categories,
+            e_invoice,
+            payer,
+            datev,
+            anonymize,
+            tolerance,
+            rename_pattern,
+            describe_figures,
             password=password,
             vault=vault,
             gl_accounts=gl_accounts,
@@ -1531,6 +1647,54 @@ class AsyncParserkit:
             options,
         )
         return await self._driver.run(_flow.parse_flow(self._config, request))
+
+    async def markdown(
+        self,
+        file: Optional[FileInput] = None,
+        *,
+        file_url: Optional[str] = None,
+        upload_id: Optional[str] = None,
+        file_name: Optional[str] = None,
+        content_type: Optional[str] = None,
+        describe_figures: Optional[bool] = None,
+        password: Optional[str] = None,
+        vault: Optional[bool] = None,
+        retain_source: Optional[bool] = None,
+        webhook_url: Optional[str] = None,
+        metadata: Optional[Dict[str, str]] = None,
+        wait_s: Optional[float] = None,
+        wait_timeout: float = DEFAULT_WAIT_TIMEOUT_S,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        max_retries: Optional[int] = None,
+    ) -> MarkdownResult:
+        """Turns a document into Markdown: a file (path, bytes or binary file object), a file_url or an upload_id.
+
+        Waits for the result like parse and raises JobFailedError when the job fails. A ZIP or an email can hold
+        several documents: markdown joins them, each under a comment with its name, and documents has each one on its
+        own. Charts and photos get a short written description; describe_figures=False keeps only the text printed on
+        the page.
+        """
+        job = await self.parse(
+            file,
+            file_url=file_url,
+            upload_id=upload_id,
+            file_name=file_name,
+            content_type=content_type,
+            mode="markdown",
+            describe_figures=describe_figures,
+            password=password,
+            vault=vault,
+            retain_source=retain_source,
+            webhook_url=webhook_url,
+            metadata=metadata,
+            wait_s=wait_s,
+            wait_timeout=wait_timeout,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return _flow.markdown_of(await self.jobs.load_data(job, timeout=timeout, max_retries=max_retries))
 
     async def aclose(self) -> None:
         """Closes the HTTP client, unless you passed your own."""

@@ -28,6 +28,85 @@ print(job["verification_status"], job["data"]["grand_total"])
 
 `parse` waits until the job is done. A failed job raises `JobFailedError` (see [Errors](#errors-and-retries)).
 
+## Markdown
+
+`client.markdown` turns any document into clean Markdown, ready for an LLM or a RAG index. Every number is checked against the page.
+
+```python
+result = client.markdown("annual-report.pdf")
+
+print(result["markdown"])
+for page in result["pages"]:
+    print(page["page"], len(page["markdown"]), page["unconfirmed_numbers"])
+```
+
+Each page has:
+
+| Field | Meaning |
+| --- | --- |
+| `page` | The page number, from 1. A workbook has one page per sheet; Word files, HTML and email text have one page in total. |
+| `markdown` | The page's Markdown. |
+| `header`, `footer` | The page's running header and footer, like a letterhead or a page number, or `None`. They are not part of `markdown`. |
+| `unconfirmed_numbers` | The numbers we couldn't find in the page's own text. |
+
+A paragraph or table that runs over a page end is whole in `result["markdown"]`; each page has its own part.
+
+It takes the same sources as `parse`, a URL for example:
+
+```python
+result = client.markdown(file_url="https://example.com/annual-report.pdf")
+```
+
+Charts and photos come with a short description in words. Pass `describe_figures=False` to get only the text printed on the page. Both loaders below take it too.
+
+A ZIP or an email with attachments gives several documents. `markdown` joins them, each under a `<!-- file: name -->` line, and `documents` has each one:
+
+```python
+from pathlib import Path
+
+for document in client.markdown("october.zip")["documents"]:
+    Path(f"{document['index']}.md").write_text(document["markdown"], encoding="utf-8")
+```
+
+`result["job"]` is the finished job, with its `output.md`, cost and warnings. To start a job and come back later, call `parse` with `mode="markdown"` and `wait=False` or a `webhook_url`.
+
+### LangChain
+
+```sh
+pip install "parserkit[langchain]"
+```
+
+```python
+from parserkit.langchain import ParserkitLoader
+
+for document in ParserkitLoader("annual-report.pdf").lazy_load():
+    print(document.metadata["page"], document.page_content)
+```
+
+You get one `Document` per page, blank pages left out, or one per file with `mode="single"`. The loader takes the same sources as `parse`, and `alazy_load` runs on the async client.
+
+The metadata has `source`, `file_name`, `page`, `pages`, `verification_status`, `unconfirmed_numbers` (one string, like `1,204; 88`) and, when the page has them, `header` and `footer`.
+
+### LlamaIndex
+
+```sh
+pip install "parserkit[llama-index]"
+```
+
+```python
+from llama_index.core import SimpleDirectoryReader
+from parserkit.llama_index import ParserkitReader
+
+reader = ParserkitReader()
+documents = reader.load_data("annual-report.pdf")
+
+# Or a whole folder. Without raise_on_error, LlamaIndex skips the files that fail
+extractor = {".pdf": reader, ".docx": reader, ".xlsx": reader}
+documents = SimpleDirectoryReader("reports", file_extractor=extractor, raise_on_error=True).load_data()
+```
+
+You get one `Document` per page, blank pages left out, or one per file with `split_by_page=False`, with the metadata above. The LLM sees the file and page with each text; the rest stays in the metadata.
+
 ## Verification
 
 Every job has a `verification_status`:
@@ -88,7 +167,58 @@ print(len(statement["transactions"]), "transactions,", job["verification_status"
 broken = [c for c in job["verification"]["checks"] if c["kind"] == "running_balance" and c["status"] == "fail"]
 ```
 
-Presets: `invoice`, `receipt`, `bank_statement`, `purchase_order`, `bill_of_lading`, `resume`, `generic_table`, `rent_roll`, `operating_statement` (T12), `tax_form` (W-2, 1099, K-1). Each one's data type is exported (`InvoiceData`, `ReceiptData`, `BankStatementData`, ...).
+### Presets
+
+| | |
+|---|---|
+| Bills and buying | `invoice`, `receipt`, `purchase_order`, `delivery_note`, `purchase_match`, `expense_report`, `utility_bill`, `telecom_bill`, `product_catalog`, `menu` |
+| Banking | `bank_statement`, `bank_statement_analysis`, `bank_statement_profit_loss`, `check`, `merchant_statement`, `remittance_advice`, `royalty_statement` |
+| Tax and payroll | `tax_form` (W-2, 1099, K-1), `w9`, `brokerage_1099`, `tax_return`, `pay_stub`, `timesheet` |
+| Property | `rent_roll`, `operating_statement` (T12), `lease`, `closing_statement`, `deed`, `pay_application` |
+| Insurance | `loss_run`, `insurance_policy`, `certificate_of_insurance`, `insurance_estimate` |
+| Freight and customs | `bill_of_lading`, `rate_confirmation`, `fuel_receipt`, `commercial_invoice`, `packing_list`, `customs_entry` |
+| Quality and safety | `safety_data_sheet`, `certificate_of_analysis`, `mill_test_report` |
+| People | `resume`, `identity_document`, `transcript` |
+| Anything else | `generic_table`, `other` |
+
+Each one's data type is exported (`InvoiceData`, `PayStubData`, `LeaseData`, ...). Their fields are listed in the [docs](https://parserkit.com/docs/document-types).
+
+### Any document
+
+`preset="auto"` recognizes every document in the file and reads each as its own preset, also when one scan holds several. `renamed.zip` has the original files, named and sorted into folders.
+
+```python
+job = client.parse("scans.pdf", preset="auto")
+
+for document in job["documents"]:
+    print(document["preset"], document["name"], document["new_name"])
+client.files.download_to(job, "sorted.zip", name="renamed.zip")
+```
+
+`rename_pattern` sets the names, like `"{date}_{from}_{number}"`. It works with every preset.
+
+### Check invoices against orders
+
+`preset="purchase_match"` takes orders, delivery notes and invoices together, in a ZIP or in one PDF, and lists what was billed too much, billed twice or never delivered.
+
+```python
+from parserkit import PurchaseMatchData
+
+job = client.parse("march.zip", preset="purchase_match", tolerance={"price_percent": 1})
+
+for document in job["documents"]:
+    for finding in cast(PurchaseMatchData, document["data"])["findings"]:
+        print(document["name"], finding["finding"], finding["overcharge"], finding["message"])
+```
+
+### Book and pay invoices
+
+An invoice job writes import files for the accounting programs that fit its country and currency. With `payer` it also writes `sepa-payments.xml`, which pays the euro invoices from your account, and with `datev` a DATEV booking batch.
+
+```python
+job = client.parse("bills.zip", preset="invoice", payer={"name": "Acme GmbH", "iban": "DE89370400440532013000"})
+client.files.download_to(job, "payments.xml", name="sepa-payments.xml")
+```
 
 ### Your own schema
 
@@ -127,6 +257,31 @@ for part in cast(SplitData, split["data"])["parts"]:
 redacted = client.parse("statement.pdf", mode="redact", redact_categories=["ssn", "account_number", "name"])
 client.files.download_to(redacted, "statement-redacted.pdf", name="redacted.pdf")
 print(cast(RedactData, redacted["data"])["categories"])
+```
+
+### PDF/A, accessibility and edit checks
+
+These modes take one PDF of up to 250 pages and no preset:
+
+| `mode` | What you get |
+|---|---|
+| `pdfa` | `pdfa.pdf` as PDF/A-2b, checked with veraPDF, looking the way the original does |
+| `pdfa_check` | what keeps the file from being PDF/A, free |
+| `remediate` | `remediated.pdf`, tagged to pass PDF/UA-1, with alt texts |
+| `accessibility_check` | the file's PDF/UA-1 failures, free |
+| `edit_check` | signs that the PDF was edited, each with its page and place |
+
+```python
+from typing import cast
+
+from parserkit import EditCheckData
+
+archived = client.parse("brief.pdf", mode="pdfa")
+client.files.download_to(archived, "brief-pdfa.pdf", name="pdfa.pdf")
+
+checked = client.parse("payslip.pdf", mode="edit_check")
+for sign in cast(EditCheckData, checked["data"])["signs"]:
+    print(sign["strength"], sign["title"], sign["pages"])
 ```
 
 ## Files and uploads
@@ -175,7 +330,7 @@ The link is signed: an expired or rejected one is refreshed through `jobs.get` o
 
 ### Downloads
 
-Outputs (`output.json`, `output.xlsx`, `output.csv`, `quickbooks.csv`, `xero.csv`, and `searchable.pdf` when pages were scanned) come as signed links. Treat them like secrets.
+A parse writes `output.json`, `output.xlsx` and `output.csv`, plus `searchable.pdf` when pages were scanned. Statements, invoices and many other presets add files for the programs they go into, like `quickbooks.qbo`, `xero.csv` or `mt940.sta`: `job["outputs"]` lists what a job wrote, and the [docs](https://parserkit.com/docs/exports) list them all. They come as signed links. Treat them like secrets.
 
 ```python
 data = client.files.download(job, "output.xlsx")  # a bytearray

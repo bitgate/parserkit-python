@@ -8,7 +8,7 @@ from typing import Any, Awaitable, Iterator, List, TypeVar, cast
 
 import httpx
 import pytest
-from conftest import API_KEY, Clock, Mock, api_error, job, json_response, output
+from conftest import API_KEY, LETTER, REPORT, Clock, Mock, api_error, job, json_response, markdown_job, output
 
 from parserkit import AsyncParserkit, JobFailedError, NetworkError, ParserkitError, WaitTimeoutError, _flow
 
@@ -51,6 +51,57 @@ def test_raises_job_failed() -> None:
     with pytest.raises(JobFailedError) as info:
         run(mock.async_client().parse(b"%PDF", preset="bank_statement"))
     assert info.value.code == "PASSWORD_REQUIRED"
+
+
+def test_gives_the_markdown_of_every_document(clock: Clock) -> None:
+    running = markdown_job(status="running")
+    mock = Mock(json_response(running, 202, {"retry-after": "2"}), json_response(markdown_job(REPORT, LETTER)))
+    result = run(mock.async_client().markdown(b"PK", file_name="october.zip", describe_figures=False, vault=True))
+    assert result["markdown"].endswith("\n\nRevenue was $1,204.\n\n<!-- file: letter.docx -->\n\nDear Ann,")
+    assert [document["name"] for document in result["documents"]] == ["report.pdf", "letter.docx"]
+    assert b'name="mode"\r\n\r\nmarkdown' in mock.calls[0].body
+    assert b'name="describe_figures"\r\n\r\nfalse' in mock.calls[0].body
+    assert b'name="vault"\r\n\r\ntrue' in mock.calls[0].body
+    assert clock.sleeps[0] == 2
+
+
+def test_loads_markdown_too_big_to_come_inline() -> None:
+    omitted = markdown_job(
+        {**REPORT, "data": None, "verification": None},
+        data_omitted=True,
+        data_url="https://files.parserkit.com/d/x/data.json?exp=1&sig=s",
+        data_url_expires_at="2999-01-01T00:00:00.000Z",
+    )
+    mock = Mock(json_response(omitted), json_response({"documents": [REPORT], "warnings": []}))
+    result = run(mock.async_client().markdown(file_url="https://example.com/book.pdf"))
+    assert result["pages"] == REPORT["data"]["pages"]
+
+
+def test_raises_when_there_is_no_markdown_to_give() -> None:
+    failed = markdown_job(status="failed", error={"code": "CORRUPT_FILE", "message": "damaged"})
+    mock = Mock(json_response({"error": failed["error"], "job": failed}, 422))
+    with pytest.raises(JobFailedError):
+        run(mock.async_client().markdown(b"%PDF"))
+
+    slow = Mock(*[json_response(markdown_job(status="running")) for _ in range(5)])
+    with pytest.raises(WaitTimeoutError):
+        run(slow.async_client().markdown(file_url="https://example.com/a.pdf", wait_timeout=3))
+
+
+def test_sends_e_invoice() -> None:
+    mock = Mock(json_response(job()))
+    client = mock.async_client()
+    run(client.parse(file_url="https://example.com/a.pdf", preset="invoice", e_invoice={"format": "peppol"}))
+    assert mock.calls[0].json()["e_invoice"] == {"format": "peppol"}
+
+
+def test_sends_the_options_of_a_preset() -> None:
+    mock = Mock(json_response(job()), json_response(job()))
+    client = mock.async_client()
+    run(client.parse(file_url="https://example.com/a.zip", preset="purchase_match", tolerance={"quantity": 1}))
+    run(client.parse(file_url="https://example.com/a.pdf", preset="auto", rename_pattern="{date}"))
+    assert mock.calls[0].json()["tolerance"] == {"quantity": 1}
+    assert mock.calls[1].json()["rename_pattern"] == "{date}"
 
 
 def test_waits_on_a_job_until_the_timeout() -> None:

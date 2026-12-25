@@ -32,6 +32,8 @@ ApiErrorCode = Literal[
     "CORRUPT_FILE",
     "LLM_REFUSED",
     "RATE_LIMITED",
+    "BUSY",
+    "CONTENT_REFUSALS",
     "INTERNAL",
     "NOT_IMPLEMENTED",
     "LLM_UNAVAILABLE",
@@ -45,6 +47,7 @@ JobErrorCode = Literal[
     "CORRUPT_FILE",
     "PASSWORD_REQUIRED",
     "TOO_MANY_PAGES",
+    "TOO_MANY_SCANNED_PAGES",
     "UNSUPPORTED_FORMAT",
     "FILE_TOO_LARGE",
     "SOURCE_NOT_FOUND",
@@ -54,8 +57,11 @@ JobErrorCode = Literal[
     "LLM_UNAVAILABLE",
     "OCR_UNAVAILABLE",
     "BUDGET_EXHAUSTED",
+    "REMEDIATION_FAILED",
     "TIMEOUT",
     "CONTAINER_UNAVAILABLE",
+    "RATE_LIMITED",
+    "CONTENT_REFUSALS",
     "INTERNAL",
 ]
 """The codes a failed job carries in job["error"]["code"]."""
@@ -78,6 +84,7 @@ JOB_ERROR_STATUS: Dict[str, int] = {
     "CORRUPT_FILE": 422,
     "PASSWORD_REQUIRED": 422,
     "TOO_MANY_PAGES": 422,
+    "TOO_MANY_SCANNED_PAGES": 422,
     "UNSUPPORTED_FORMAT": 415,
     "FILE_TOO_LARGE": 413,
     "SOURCE_NOT_FOUND": 422,
@@ -87,8 +94,11 @@ JOB_ERROR_STATUS: Dict[str, int] = {
     "LLM_UNAVAILABLE": 502,
     "OCR_UNAVAILABLE": 502,
     "BUDGET_EXHAUSTED": 422,
+    "REMEDIATION_FAILED": 422,
     "TIMEOUT": 504,
     "CONTAINER_UNAVAILABLE": 503,
+    "RATE_LIMITED": 429,
+    "CONTENT_REFUSALS": 429,
     "INTERNAL": 500,
 }
 
